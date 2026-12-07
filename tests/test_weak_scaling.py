@@ -1,0 +1,58 @@
+"""CPU-only tests for the weak-scaling benchmark helpers."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+spec = importlib.util.spec_from_file_location(
+    "weak_scaling", Path(__file__).resolve().parents[1] / "benchmarks" / "weak_scaling.py")
+weak_scaling = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(weak_scaling)
+
+
+def test_steady_state_means_drop_warmup():
+    timings = [{"train_seconds": 9.0, "valid_seconds": 5.0},
+               {"train_seconds": 1.0, "valid_seconds": 0.5},
+               {"train_seconds": 3.0, "valid_seconds": 1.5}]
+    assert weak_scaling.steady_state_means(timings, 1) == (2.0, 1.0)
+
+
+def test_steady_state_means_require_remaining_epochs():
+    with pytest.raises(ValueError):
+        weak_scaling.steady_state_means([{"train_seconds": 1.0, "valid_seconds": 1.0}], 1)
+
+
+def test_voronoi_image_labels_every_pixel():
+    pytest.importorskip("numpy")
+    labels = weak_scaling.voronoi_image([(2, 2), (7, 7)], 10)
+    assert labels.shape == (10, 10) and set(labels.flat) == {1, 2}
+
+
+def test_summarize_uses_medians_and_smallest_world_size_baseline():
+    runs = lambda *times: [{"train": t, "validation": 0.03} for t in times]
+    summary = weak_scaling.summarize({"1": runs(1.0, 1.0, 1.0), "2": runs(1.0, 2.0, 10.0), "8": runs(2.0, 2.0, 2.0)})
+    assert summary["2"]["train_median"] == 2.0 and summary["2"]["weak_efficiency"] == 0.5
+    assert summary["8"]["weak_efficiency"] == 0.5 and summary["1"]["weak_efficiency"] == 1.0
+
+
+def test_summarize_rejects_invalid_timings():
+    with pytest.raises(ValueError):
+        weak_scaling.summarize({"1": [{"train": float("nan"), "validation": 0.03}]})
+
+
+
+def test_dist_train_criterion_uses_explicit_args():
+    """dist_train.criterion must not rely on a module-level `args` (set only under __main__)."""
+    import sys
+    import types
+
+    torch = pytest.importorskip("torch")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    dist_train = pytest.importorskip("dist_train")
+    assert not hasattr(dist_train, "args")
+    ones = lambda: torch.ones(3, 2)
+    target = {"joint": ones(), "grain": ones(), "edge": ones()}
+    mask = {"joint": ones(), "grain": ones(), "edge": ones()}
+    args = types.SimpleNamespace(model_type="regressor", edge_len=True)
+    assert float(dist_train.criterion(target, target, mask, None, args, None)) == 0.0

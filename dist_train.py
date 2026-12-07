@@ -22,7 +22,7 @@ import torch.distributed as dist
 import torch.multiprocessing as mp
 
 
-def criterion(data, pred, mask, edge_dict):
+def criterion(data, pred, mask, edge_dict, args, hp):
    # print(torch.log(pred['edge_event']))
    # print(data['edge_event'])
     
@@ -73,7 +73,8 @@ def criterion(data, pred, mask, edge_dict):
         
             return classifier(z, y.float()) #+ 100*regress_part
 
-def dist_train(rank, world_size, model, train_list, test_list, hp, args, train_loss_list, test_loss_list):
+def dist_train(rank, world_size, model, train_list, test_list, hp, args, train_loss_list, test_loss_list,
+               epoch_timings=None):
     os.environ['MASTER_ADDR'] = 'localhost'
     os.environ['MASTER_PORT'] = '12345'
     dist.init_process_group('nccl', rank=rank, world_size=world_size)
@@ -87,14 +88,23 @@ def dist_train(rank, world_size, model, train_list, test_list, hp, args, train_l
     train_tensor = DynamicHeteroGraphTemporalSignal(train_list[rank*chunck_size:(rank+1)*chunck_size])
     test_tensor = DynamicHeteroGraphTemporalSignal(test_list)
 
-    train_loader = DataLoader(train_tensor, batch_size=hp.batch_size, shuffle=True)
+    train_loader = DataLoader(train_tensor, batch_size=hp.batch_size, shuffle=True, pin_memory=True)
     test_loader = DataLoader(test_tensor, batch_size=64, shuffle=False)    
     
-    model = train(model, train_loader, test_loader, rank, hp, args, train_loss_list, test_loss_list)
+    model = train(model, train_loader, test_loader, rank, hp, args, train_loss_list, test_loss_list,
+                  epoch_timings=epoch_timings)
     
     
 
-def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, test_loss_list):
+def _sync_for_timing(epoch_timings, rank):
+    if epoch_timings is not None and torch.cuda.is_available():
+        torch.cuda.synchronize(rank)
+
+
+def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, test_loss_list,
+          epoch_timings=None):
+    # If epoch_timings is a list, rank 0 appends {'train_seconds', 'valid_seconds'} per epoch.
+    # Training time ends at the post-training barrier; validation covers eval plus the metric summary.
     
   #  if device=='cuda':
   #      print('use %d GPUs'%torch.cuda.device_count())
@@ -125,15 +135,17 @@ def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, tes
 
        # if mode=='train' and epoch==num_epochs-10: optimizer = torch.optim.SGD(model.parameters(), lr=0.02)
 
+        _sync_for_timing(epoch_timings, rank)
+        epoch_start = time.perf_counter()
         model.train()
         train_loss, count = 0, 0
         for data in train_loader:   
-            data.to(rank)
+            data.to(rank, non_blocking=True)
             count += 1
             
             pred = model(data.x_dict, data.edge_index_dict, data.edge_attr_dict)
          
-            loss = criterion(data.y_dict, pred, data['mask'], data.edge_index_dict)
+            loss = criterion(data.y_dict, pred, data['mask'], data.edge_index_dict, args, hp)
              
             optimizer.zero_grad()
             loss.backward()
@@ -144,6 +156,8 @@ def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, tes
         train_loss/=count
         
         dist.barrier()
+        _sync_for_timing(epoch_timings, rank)
+        valid_start = time.perf_counter()
 
         if rank == 0:        
             model.eval()
@@ -156,7 +170,7 @@ def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, tes
                     count += 1
                     data.to(rank)
                     pred = model(data.x_dict, data.edge_index_dict, data.edge_attr_dict)
-                    test_loss += float(criterion(data.y_dict, pred, data['mask'], data.edge_index_dict)) 
+                    test_loss += float(criterion(data.y_dict, pred, data['mask'], data.edge_index_dict, args, hp)) 
                     metric.record(data.y_dict, pred, data['mask'], epoch)
                     
       
@@ -168,15 +182,20 @@ def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, tes
             train_loss_list.append(float(train_loss))
             test_loss_list.append(float(test_loss))    
             metric.epoch_summary()
+            if epoch_timings is not None:
+                _sync_for_timing(epoch_timings, rank)
+                epoch_timings.append({'train_seconds': valid_start - epoch_start,
+                                      'valid_seconds': time.perf_counter() - valid_start})
         
         
       #  test_acc_list.append(test_acc_dict)
         
         scheduler.step()
         dist.barrier()
-        
-    print('model id:', args.model_id, 'loss', test_loss)
-    metric.summary()
+
+    if rank == 0:
+        print('model id:', args.model_id, 'loss', test_loss)
+        metric.summary()
     
     
     train.metric = metric
