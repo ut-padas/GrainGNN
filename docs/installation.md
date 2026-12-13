@@ -1,6 +1,6 @@
 # GrainGNN Installation
 
-Create one Python environment for GrainGNN on each machine. The laptop uses Python's `venv`; TACC uses Conda; Frontier uses the ROCm 7.2 Conda installer and Aurora uses the Intel XPU venv installer included in this repository. Follow only the section for the machine you are using.
+Create one Python environment for GrainGNN on each machine. The laptop uses Python's `venv`; TACC uses Conda; Frontier and Lux use ROCm 7.2 Conda installers and Aurora uses the Intel XPU venv installer included in this repository. Follow only the section for the machine you are using.
 
 ## Laptop
 
@@ -77,6 +77,26 @@ tail -f frontier-install.log
 ```
 
 The log reports the current installation stage; package downloads may also show pip's progress bar. Press `Ctrl+C` to stop following the log without stopping the installer.
+
+## OLCF Lux
+
+From the repository root on Lux, run the installer. It creates a Conda environment at `GrainGNN-Installation-Lux-ROCm72/graingnn_venv_rocm72` by default, installs PyTorch for ROCm 7.2, then installs GrainGNN's core dependencies:
+
+```sh
+bash scripts/hpc/olcf/lux/installation/install-rocm72.sh
+```
+
+To activate the environment in a later shell, change to the repository root, load the same module stack and activate its Conda prefix:
+
+```sh
+cd /path/to/graphGNN
+source /sw/lux/init/profile
+module reset
+module load rocm/7.2.4 gcc/14.4.0 miniforge3/26.3.2-3
+conda activate "$PWD/GrainGNN-Installation-Lux-ROCm72/graingnn_venv_rocm72"
+```
+
+The Lux installer uses the same stage logging, `PYTHONNOUSERSITE=1` setting, and `INSTALL_ROOT`, `VENV_PATH`, and `PYTHON_VERSION` overrides as the Frontier installer. Run the GPU smoke test inside a Lux GPU allocation with `python scripts/check_gpu.py --require-rocm`.
 
 ## NERSC Perlmutter
 
