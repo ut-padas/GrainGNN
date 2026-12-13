@@ -88,7 +88,7 @@ def dist_train(rank, world_size, model, train_list, test_list, hp, args, train_l
     train_tensor = DynamicHeteroGraphTemporalSignal(train_list[rank*chunck_size:(rank+1)*chunck_size])
     test_tensor = DynamicHeteroGraphTemporalSignal(test_list)
 
-    train_loader = DataLoader(train_tensor, batch_size=hp.batch_size, shuffle=True)
+    train_loader = DataLoader(train_tensor, batch_size=hp.batch_size, shuffle=True, pin_memory=True)
     test_loader = DataLoader(test_tensor, batch_size=64, shuffle=False)    
     
     model = train(model, train_loader, test_loader, rank, hp, args, train_loss_list, test_loss_list,
@@ -140,7 +140,7 @@ def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, tes
         model.train()
         train_loss, count = 0, 0
         for data in train_loader:   
-            data.to(rank)
+            data.to(rank, non_blocking=True)
             count += 1
             
             pred = model(data.x_dict, data.edge_index_dict, data.edge_attr_dict)
