@@ -2,7 +2,8 @@
 
 grain_field        Field: the grain-id stack ids[k, y, x] with cell size, layer spacing, periodicity, orientations
 exaca_reader       read_vtk (ExaCA GrainID VTK file), exaca_theta (orientation table -> theta_x, theta_z per grain),
-                   exaca_run (VTK file and parameters of a run directory), read_directory, directory_runs
+                   exaca_run (VTK file and parameters of a run directory, or of a VTK file and its table row),
+                   read_directory, directory_runs
 periodic_grid      roll / wrap helpers and single-pass connected components on a grid periodic in x, y, both or neither
 slice_cleanup      remove_islands, split_bad_corners: the minimal pixel edits made before extraction
 boundary_tracing   boundary segments on corners, junction corners and clusters, traced edges, lens handling

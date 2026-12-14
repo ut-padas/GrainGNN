@@ -1,6 +1,6 @@
 """Tests for extract.exaca_reader: the directory table, run parameters and VTK reading.
 Run with pytest or `python tests/test_exaca_reader.py`."""
-import sys, os, json, tempfile, importlib.util, numpy as np
+import sys, os, json, shutil, tempfile, importlib.util, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
 from test_stack_tracking import moving_seeds_stack
@@ -47,10 +47,43 @@ def table_layout(d, sep=None):
     return os.path.join(d, 'directory.csv'), os.path.join(d, 'Data1', 'orient.csv')
 
 
+def flat_layout(d):
+    """VTK files Data1.vtk, Data2.vtk next to directory.csv (spaces), no run directories; and the orientation csv."""
+    for seed, name in enumerate(('Data1', 'Data2')):
+        run = write_exaca_run(os.path.join(d, 'src', name), moving_seeds_stack(speed=0.5, seed=seed), seed=seed)
+        shutil.copy(os.path.join(run, 'test.vtk'), os.path.join(d, name + '.vtk'))
+    with open(os.path.join(d, 'directory.csv'), 'w') as f:
+        f.write('\n'.join(TABLE) + '\n')
+    with open(os.path.join(d, 'numbered.csv'), 'w') as f:                   # runs 1, 2 -> Data1.vtk, Data2.vtk; 3 missing
+        f.write('\n'.join([TABLE[0]] + [TABLE[i].replace(f'Data{j}', str(k)) for i, j, k in ((1, 1, 1), (2, 2, 2), (2, 2, 3))]) + '\n')
+    return os.path.join(d, 'directory.csv'), os.path.join(d, 'src', 'Data1', 'orient.csv')
+
+
 def test_directory_runs(tmp_path=None):
     d = str(tmp_path or tempfile.mkdtemp())
     table, _ = table_layout(d)
     assert directory_runs(table) == [os.path.join(d, 'Data1'), os.path.join(d, 'Data2')]
+
+
+def test_vtk_files_with_table_rows(tmp_path=None):
+    d = str(tmp_path or tempfile.mkdtemp())
+    table, _ = flat_layout(d)
+    vtks = [os.path.join(d, 'Data1.vtk'), os.path.join(d, 'Data2.vtk')]
+    assert directory_runs(table) == vtks
+    rows = read_directory(table)
+    run = exaca_run(vtks[0], rows)
+    assert run['name'] == 'Data1' and run['vtk'] == vtks[0]
+    assert run['params'] == {'epsilon': 0.015, 'V': 0.005, 'G': 0.05, 'surface_site_frac': 0.005,
+                             'material': 'SS316L.json', 'seed': 0}
+    expect(ValueError, exaca_run, vtks[0], text='directory table')                               # no table
+    expect(ValueError, exaca_run, os.path.join(d, 'Data3.vtk'), rows, text='directory table')    # not listed
+    expect(ValueError, exaca_run, vtks[0], {'Data1': {'G': 1.9, 'V': 0.5}}, text='K/m')          # G in K/um
+    numbered = read_directory(os.path.join(d, 'numbered.csv'))
+    assert list(numbered) == ['1', '2', '3'] and directory_runs(os.path.join(d, 'numbered.csv')) == vtks   # 3 skipped
+    run = exaca_run(vtks[1], numbered)
+    assert run['name'] == 'Data2' and run['params']['seed'] == 1 and run['params']['material'] == 'IN718.json'
+    os.makedirs(os.path.join(d, 'Data2'))                                                       # a run directory first
+    assert directory_runs(table) == [vtks[0], os.path.join(d, 'Data2')]
 
 
 def test_directory_table_any_separator(tmp_path=None):
@@ -133,6 +166,34 @@ def test_cli_table_way(tmp_path=None):
     os.remove(os.path.join(d, 'Data1', 'input.json'))
     cfg_less = os.path.join(d, 'Data1')
     expect(SystemExit, cli, [cfg_less, out, '--orientations', csv, '--features', 'G,V,epsilon'])   # no input json
+
+
+def test_cli_vtk_files(tmp_path=None):
+    if skip_without_vtk('test_cli_vtk_files'):
+        return
+    d = str(tmp_path or tempfile.mkdtemp())
+    table, csv = flat_layout(d)
+    out = os.path.join(d, 'out.pkl')
+    cli([out, '--directory', table, '--orientations', csv, '--span', '3', '--features', 'G,V,epsilon'])
+    p = {s.physical_params['seed']: s.physical_params for s in load_samples(out)}
+    assert set(p) == {0, 1} and abs(p[0]['G'] - 0.05) < 1e-12 and abs(p[1]['R'] - 0.558) < 1e-12
+    assert p[0]['run']['epsilon'] == 0.015 and p[1]['run']['material'] == 'IN718.json'   # from the table rows
+    two = os.path.join(d, 'two.pkl')
+    cli([two, '--directory', os.path.join(d, 'numbered.csv'), '--orientations', csv, '--span', '3'])
+    assert {s.physical_params['seed'] for s in load_samples(two)} == {0, 1}
+    vtk1, vtk2 = os.path.join(d, 'Data1.vtk'), os.path.join(d, 'Data2.vtk')
+    pair = os.path.join(d, 'pair.pkl')                                       # --dataset: the files given, output last
+    cli(['--dataset', vtk1, vtk2, pair, '--directory', table, '--orientations', csv, '--span', '3'])
+    assert [s.physical_params for s in load_samples(pair)] == [s.physical_params for s in load_samples(two)]
+    one = os.path.join(d, 'one.pkl')                                         # one file, numbered rows; row 3 not used
+    cli([one, '--dataset', vtk2, '--directory', os.path.join(d, 'numbered.csv'), '--orientations', csv, '--span', '3'])
+    assert {s.physical_params['seed'] for s in load_samples(one)} == {1}
+    for args in ([vtk1, out, '--directory', table, '--orientations', csv],                    # a VTK file as a source
+                 ['--dataset', vtk1, out, '--orientations', csv],                            # no table
+                 ['--dataset', os.path.join(d, 'src', 'Data1', 'test.vtk'), out, '--directory', table,
+                  '--orientations', csv],                                                    # no row 'test'
+                 ['--dataset', os.path.join(d, 'Data7.vtk'), out, '--directory', table, '--orientations', csv]):  # no file
+        expect(SystemExit, cli, args)
 
 
 if __name__ == '__main__':
