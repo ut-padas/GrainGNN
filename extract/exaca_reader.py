@@ -1,17 +1,18 @@
 """Readers for ExaCA output: the GrainID field (legacy VTK), the orientation table, a run and the directory table.
 
-exaca_run gives the VTK file and the parameters of a run directory (or its input json); directory_runs gives the run
-directories named in a directory table. The orientation table is always given by the caller.
+exaca_run gives the VTK file and the parameters of a run directory (or its input json), or of a VTK file listed in a
+directory table; directory_runs gives the runs named in a directory table. The orientation table is always given by
+the caller.
 
-Parameters:
-  name                  unit          input json
-  G                     K/um          TemperatureData.G / 1e6
-  V                     m/s           TemperatureData.R / TemperatureData.G
-  epsilon               cells/degree  Substrate.Epsilon
-  seed                                RandomSeed
-  material              file name     MaterialFileName
-  surface_site_frac     per cell      Substrate.SurfaceSiteFraction
-  surface_site_density  per um^2      Substrate.SurfaceSiteDensity
+Parameters (a VTK file without input json: its table row; other columns keep their name):
+  name                  unit          input json                               directory column
+  G                     K/um          TemperatureData.G / 1e6                  G / 1e6 (the table is in K/m)
+  V                     m/s           TemperatureData.R / TemperatureData.G    V
+  epsilon               cells/degree  Substrate.Epsilon                        epsilon
+  seed                                RandomSeed                               random_seed
+  material              file name     MaterialFileName                         material
+  surface_site_frac     per cell      Substrate.SurfaceSiteFraction            surface_site_frac
+  surface_site_density  per um^2      Substrate.SurfaceSiteDensity             surface_site_density
 """
 import json, os
 import numpy as np
@@ -72,7 +73,7 @@ def _number(text):
 
 def read_directory(path):
     """Directory table -> {run name: {column: value}}. Comma, tab or space separated; header in the first line; the
-    first column names the run (its directory, next to the table); values are numbers where they parse."""
+    first column names the run (its directory or VTK file, next to the table); values are numbers where they parse."""
     with open(path) as f:
         lines = [(n, line.strip()) for n, line in enumerate(f, 1) if line.strip() and not line.lstrip().startswith('#')]
     if not lines:
@@ -91,9 +92,44 @@ def read_directory(path):
     return rows
 
 
-def directory_runs(path):
-    """The run directories named in the first column of a directory table, next to the table."""
-    return [os.path.join(os.path.dirname(os.path.abspath(path)), name) for name in read_directory(path)]
+def vtk_names(name):
+    """VTK file names of a table row without a run directory: <name>.vtk, and Data<name>.vtk for a numbered run."""
+    return (name + '.vtk',) + (('Data' + name + '.vtk',) if name.isdigit() else ())
+
+
+def table_row(vtk, rows):
+    """The directory row of a VTK file: its name without .vtk, or n for Data<n>.vtk; None if the table has neither."""
+    name = os.path.splitext(os.path.basename(vtk))[0]
+    number = name[4:] if name.startswith('Data') and name[4:].isdigit() else None
+    return name if name in rows else number if number in rows else None
+
+
+def directory_runs(path, rows=None):
+    """The runs named in the first column of a directory table, next to the table: the run directory, or without one
+    a VTK file (vtk_names). Rows with neither are left out."""
+    base = os.path.dirname(os.path.abspath(path))
+    with os.scandir(base) as entries:
+        dirs, files = set(), set()
+        for e in entries:
+            (dirs if e.is_dir() else files).add(e.name)
+    runs = []
+    for name in rows if rows is not None else read_directory(path):
+        found = [name] if name in dirs else [v for v in vtk_names(name) if v in files]
+        if found:
+            runs.append(os.path.join(base, found[0]))
+    return runs
+
+
+def directory_params(row):
+    """One directory row -> parameters: G from K/m to K/um, random_seed -> seed, other columns as given."""
+    p = {'seed' if col == 'random_seed' else col: v for col, v in row.items()}
+    if 'G' in p:
+        if float(p['G']) < 100:
+            raise ValueError(f'G {p["G"]}: the directory table gives G in K/m')
+        p['G'] = float(p['G']) / 1e6
+    if 'seed' in p:
+        p['seed'] = int(p['seed'])
+    return p
 
 
 def input_params(cfg):
@@ -114,8 +150,15 @@ def input_params(cfg):
     return p
 
 
-def exaca_run(source):
-    """A run directory (its input.json) or an input json -> dict(name, vtk, params), params in the units above."""
+def exaca_run(source, rows=None):
+    """A run directory (its input.json) or an input json, or a VTK file and the directory table it is listed in (rows:
+    read_directory) -> dict(name, vtk, params), params in the units above."""
+    if source.endswith('.vtk'):
+        name = os.path.splitext(os.path.basename(source))[0]
+        row = table_row(source, rows) if rows else None
+        if row is None:
+            raise ValueError(f'{source}: give a run directory or its input json, or list the VTK file in a directory table')
+        return dict(name=name, vtk=os.path.abspath(source), params=directory_params(rows[row]))
     cfg_path = os.path.join(source, 'input.json') if os.path.isdir(source) else source
     if not cfg_path.endswith('.json'):
         raise ValueError(f'{source}: give a run directory or its input json')

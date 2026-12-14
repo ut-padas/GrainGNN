@@ -27,6 +27,14 @@ directories next to the table. Filter its rows to select runs:
 awk -F, 'NR == 1 || $4 < 2e6' out/directory.csv > out/lowG.csv          # G < 2 K/um
 python -m extract dataset_exaca.pkl --directory out/lowG.csv --orientations GrainOrientationVectors.csv
 ```
+A run without a directory is the VTK file `<name>.vtk` (`Data<name>.vtk` for a numbered run) next to the table, with
+the parameters of its row: `G` (K/m), `V` (m/s), and `epsilon`, `random_seed` if given. Rows with neither are skipped.
+
+Or VTK files without run directories, with the parameters of their rows in a table (`Data1.vtk`: row `Data1` or `1`):
+```sh
+python -m extract --dataset out/Data1.vtk out/Data2.vtk dataset_exaca.pkl --directory out/input_directory.csv \
+  --orientations GrainOrientationVectors.csv
+```
 
 Then:
 ```sh
@@ -44,7 +52,8 @@ cluster: `exaca/run_tasks.sh`, then merge the per-run pickles with one call.
 
 | option | default | |
 |---|---|---|
-| `--directory TABLE` | | the runs named in the table, as sources |
+| `--dataset VTK ...` | | ExaCA VTK files, with the parameters of their rows in the `--directory` table |
+| `--directory TABLE` | | with `--dataset`: their parameters; otherwise the runs named in the table, as sources |
 | `--orientations CSV` | | required for ExaCA sources |
 | `--features NAMES` | G,V | run parameters on the junctions, between z and span: `G` (1 - G/10), `V` (V/2), `epsilon` (/0.004) |
 | `--span N` | per stack | layers between a state and its labels; default: the largest span with fewer than 9 switches and 4.5 eliminations per window |
