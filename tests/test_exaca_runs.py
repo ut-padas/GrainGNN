@@ -7,7 +7,7 @@ from extract.exaca_reader import read_directory, directory_runs, exaca_run
 
 spec = importlib.util.spec_from_file_location('make_runs', os.path.join(ROOT, 'exaca', 'make_runs.py'))
 make_runs = importlib.util.module_from_spec(spec); spec.loader.exec_module(make_runs)
-BASE = os.path.join(ROOT, 'extract', 'examples', 'input.json')
+BASE = os.path.join(ROOT, 'exaca', 'input.json')
 
 
 def generate(args, tmp_path=None):

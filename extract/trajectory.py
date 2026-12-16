@@ -1,19 +1,27 @@
-"""The per-run trajectory store written by layer 2 and read by the sample builder.
+"""The run graph: the tracked graph of one stack with the parameters of its run, written by python -m extract.graph and
+read by the sample builder.
 
 Everything is indexed by layer k and, for junctions, by slot. A slot is a row that a junction occupies for as long
 as it is tracked; when the junction vanishes, the slot is handed to a junction created by the same event (or kept
 free for a later one). This is the form GrainGNN consumes: a fixed set of junction rows whose occupants come and
 go. The `track` array distinguishes successive occupants of the same slot. Grains are indexed by row in `gids`.
-Positions are in cells of the (padded, when walled) slice image; heights are in um.
+Positions are in cells of the (padded, when walled) slice image; heights are in um. The run parameters are kept as
+given (units: exaca_reader); features and their scaling are chosen when the dataset is built.
 """
-from dataclasses import dataclass
-import json
+from dataclasses import dataclass, field
+import json, os
 import numpy as np
-from scipy.signal import savgol_filter
-from .periodic_grid import wrap_delta, wrap_point
 
-REPORT_KEYS = ('junctions', 'edges', 'grains', 'island_cells', 'corner_cells', 'split_clusters',
-               'lenses', 'enclosed', 'duplicate_triples')
+# Counts kept per layer from the report of its slice graph (build_slice_graph).
+REPORT_KEYS = ('junctions', 'edges', 'grains', 'island_cells', 'corner_cells', 'lenses', 'enclosed',
+               'duplicate_triples')
+FIDELITY_KEYS = ('painted',       # cells whose id the GrainGNN view changed
+                 'lost',          # cells whose id in the drawing differs from the original
+                 'lost_view',     # cells whose id in the drawing differs from the view
+                 'untiled',       # cells covered by no polygon or by several
+                 'grains',        # grains with cells in the original layer
+                 'lost_grains')   # of those, the grains with no cell in the drawing
+NONE2 = (-1, -1)                  # a pair or the two slots of an event row that does not have one
 EVENT_DTYPE = np.dtype([('kind', 'U10'),            # eliminate, two_sided, enclosed, switch, appear
                         ('k', np.int32),            # first layer where the new state is seen
                         ('grain', np.int32),        # the grain concerned, -1 for a switch
@@ -22,8 +30,10 @@ EVENT_DTYPE = np.dtype([('kind', 'U10'),            # eliminate, two_sided, encl
                         ('slots', np.int32, 2),     # switch: the two junction slots at the ends of the edge
                         ('n', np.int32)])           # eliminate: sides before; appear/two_sided/enclosed: sides now
 
+# The arrays of a saved run graph, under the names of the Trajectory fields: those always written, those written when set.
 ARRAY_FIELDS = ('valid', 'report', 'gids', 'theta', 'area', 'centroid', 'n_sides', 'pos', 'pos_raw', 'triple',
-                'track', 'edge_offsets', 'edge_slots', 'edge_pair', 'edge_len_path', 'events')
+                'track', 'edge_offsets', 'edge_slots', 'edge_pair', 'edge_len_path', 'edge_vector', 'events')
+OPTIONAL_FIELDS = ('fidelity',)
 
 
 @dataclass
@@ -34,9 +44,9 @@ class Trajectory:
     cell: float                  # um per cell in the plane
     dz: float                    # um between layers
     z0: float                    # height of layer 0 (um)
-    source: str
-    valid: np.ndarray            # (K,) bool, layer-1 validation of each slice
-    report: np.ndarray           # (K, len(REPORT_KEYS)) int, layer-1 counts per slice
+    source: str                  # path of the VTK file the stack was read from (Field.source)
+    valid: np.ndarray            # (K,) bool: the slice graph of the layer is valid and the layer is within the GrainGNN view
+    report: np.ndarray           # (K, len(REPORT_KEYS)) int: counts from the report of the layer's slice graph
     gids: np.ndarray             # (G,) grain id of each grain row
     theta: np.ndarray            # (G, 2) theta_x, theta_z in radians, nan when unknown
     area: np.ndarray             # (K, G) cells, 0 when the grain is absent
@@ -50,9 +60,12 @@ class Trajectory:
     edge_slots: np.ndarray       # (E, 2) junction slots at the two ends
     edge_pair: np.ndarray        # (E, 2) grains separated by the edge
     edge_len_path: np.ndarray    # (E,) length along the pixel boundary (cells)
+    edge_vector: np.ndarray      # (E, 2) from pos of the first slot to the periodic image of pos of the second
+                                 # that the boundary reaches
     events: np.ndarray           # structured, EVENT_DTYPE
-    pos_smooth: np.ndarray = None   # (K, J, 2) after smooth_tracks, else None
-    smooth_window: int = 0
+    fidelity: np.ndarray = None     # (K, len(FIDELITY_KEYS)) int, what the graph drawn back onto the cells loses (fidelity)
+    name: str = ''                  # run name
+    params: dict = field(default_factory=dict)   # run parameters as given: numbers and text
 
     @property
     def n_layers(self):
@@ -63,6 +76,7 @@ class Trajectory:
         return self.pos.shape[1]
 
     def heights(self):
+        """(K,) height of each layer (um)."""
         return self.z0 + self.dz * np.arange(self.n_layers)
 
     def alive(self):
@@ -78,67 +92,60 @@ class Trajectory:
         return slice(int(self.edge_offsets[k]), int(self.edge_offsets[k + 1]))
 
     def events_of(self, kind):
+        """The events of one kind (EVENT_DTYPE)."""
         return self.events[self.events['kind'] == kind]
 
     def save(self, path):
+        """One compressed npz, written whole or not at all."""
+        # report_keys, fidelity_keys: the columns of report and fidelity, for other readers of the file
         meta = dict(shape=list(self.shape), periodic=list(self.periodic), cell=self.cell, dz=self.dz, z0=self.z0,
-                    source=self.source, smooth_window=self.smooth_window, report_keys=list(REPORT_KEYS))
+                    source=self.source, report_keys=list(REPORT_KEYS),
+                    fidelity_keys=list(FIDELITY_KEYS), name=self.name, params=self.params)
         arrays = {name: getattr(self, name) for name in ARRAY_FIELDS}
-        if self.pos_smooth is not None:
-            arrays['pos_smooth'] = self.pos_smooth
-        np.savez_compressed(path, meta=json.dumps(meta), **arrays)
+        arrays.update({name: getattr(self, name) for name in OPTIONAL_FIELDS if getattr(self, name) is not None})
+        tmp = f'{path}.tmp'
+        with open(tmp, 'wb') as f:
+            np.savez_compressed(f, meta=json.dumps(meta), **arrays)
+        os.replace(tmp, path)
 
     @classmethod
     def load(cls, path):
+        """The Trajectory saved at `path`; name and params are empty for a file saved without them. ValueError for a
+        file that is not a run graph of this version."""
         with np.load(path, allow_pickle=False) as data:
-            meta = json.loads(str(data['meta']))
+            meta = saved_meta(data, path)
+            missing = [name for name in ARRAY_FIELDS if name not in data]
+            if missing:
+                raise ValueError(f'{path}: a run graph of another version, without {", ".join(missing)}')
             arrays = {name: data[name] for name in ARRAY_FIELDS}
-            pos_smooth = data['pos_smooth'] if 'pos_smooth' in data else None
+            arrays.update({name: data[name] for name in OPTIONAL_FIELDS if name in data})
+        # Report and fidelity columns by name: a run graph saved with other columns loads in this version's layout.
+        arrays['report'] = named_columns(arrays['report'], meta.get('report_keys', REPORT_KEYS), REPORT_KEYS, path)
+        if 'fidelity' in arrays:
+            saved = meta.get('fidelity_keys', FIDELITY_KEYS)
+            arrays['fidelity'] = named_columns(arrays['fidelity'], saved, FIDELITY_KEYS, path)
         return cls(shape=tuple(meta['shape']), periodic=tuple(meta['periodic']), cell=meta['cell'], dz=meta['dz'],
-                   z0=meta['z0'], source=meta['source'], pos_smooth=pos_smooth,
-                   smooth_window=meta['smooth_window'], **arrays)
+                   z0=meta['z0'], source=meta['source'],
+                   name=meta.get('name', ''), params=meta.get('params', {}), **arrays)
 
 
-
-def unwrap(points, shape, periodic):
-    """Make a sequence of positions continuous across periodic seams: each step is taken the short way round."""
-    H, W = shape
-    steps = np.diff(points, axis=0)
-    steps[:, 0] = wrap_delta(steps[:, 0], W, periodic[0])
-    steps[:, 1] = wrap_delta(steps[:, 1], H, periodic[1])
-    return points[0] + np.vstack([np.zeros(2), np.cumsum(steps, axis=0)])
-
-
-def track_segments(traj, slot):
-    """Runs of layers [a, b) over which the slot holds the same junction with the same triple."""
-    occupied = traj.track[:, slot] >= 0
-    same = (traj.track[1:, slot] == traj.track[:-1, slot]) & np.all(traj.triple[1:, slot] == traj.triple[:-1, slot], axis=1)
-    starts = np.flatnonzero(occupied & ~np.concatenate([[False], same]))
-    ends = np.flatnonzero(occupied & ~np.concatenate([same, [False]])) + 1
-    return list(zip(starts.tolist(), ends.tolist()))
+def named_columns(table, saved, wanted, path):
+    """The columns `wanted` of a table saved with the columns `saved`."""
+    saved = list(saved)
+    missing = [key for key in wanted if key not in saved]
+    if missing:
+        raise ValueError(f'{path}: a run graph of another version, without {", ".join(missing)}')
+    return table[:, [saved.index(key) for key in wanted]]
 
 
-def smooth_tracks(traj, window):
-    """Fill pos_smooth with a straight-line fit of each junction track along z.
+def saved_meta(data, path):
+    """The meta entry of an open npz file; ValueError for a file that is not a run graph."""
+    if 'meta' not in data:
+        raise ValueError(f'{path}: not a run graph')
+    return json.loads(str(data['meta']))
 
-    The raw positions sit on the pixel grid and so move in steps; a junction that drifts steadily shows a
-    staircase. At every layer the smoothed position is the value of the line fitted to the track over `window`
-    layers centred on that layer (Savitzky-Golay of order 1). At the ends of a track the line fitted to the last
-    `window` layers is used, so a steady drift is reproduced exactly there too, which a running mean would not do.
-    Tracks are cut where the junction changes its triple, so an event does not bleed into the layers around it.
-    Shorter tracks than the window are fitted with a shorter odd window; tracks of fewer than 3 layers stay raw.
-    """
-    window = int(window)
-    out = np.full_like(traj.pos, np.nan)
-    for slot in range(traj.n_slots):
-        for a, b in track_segments(traj, slot):
-            points = unwrap(traj.pos[a:b, slot], traj.shape, traj.periodic)
-            n = b - a
-            w = min(window, n if n % 2 else n - 1)
-            if w >= 3:
-                points = savgol_filter(points, w, 1, axis=0, mode='interp')
-            for k in range(n):
-                out[a + k, slot] = wrap_point(points[k], traj.shape, traj.periodic)
-    traj.pos_smooth = out
-    traj.smooth_window = window
-    return traj
+
+def read_meta(path):
+    """The scalar entries of a saved Trajectory (name, params, shape, ...) without its arrays."""
+    with np.load(path, allow_pickle=False) as data:
+        return saved_meta(data, path)
