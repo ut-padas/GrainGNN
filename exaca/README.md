@@ -15,7 +15,7 @@ cmake -S external/ExaCA -B external/ExaCA-build -DCMAKE_BUILD_TYPE=Release -DCMA
 cmake --build external/ExaCA-build && cmake --install external/ExaCA-build
 ```
 
-Horizon: the same with `module load gcc/16.2.0 kokkos/5.2.0-omp` (no Kokkos 4.5 module there).
+Horizon: the same with `module load gcc/16.2.0 kokkos/5.3.0-omp` (no Kokkos 4.5 module there).
 
 Run `external/ExaCA-install/bin/ExaCA input.json` with the same Kokkos module loaded.
 
@@ -28,15 +28,16 @@ bitwise reproducible at a fixed count either.
 ## Runs
 
 ```
-python exaca/make_runs.py extract/examples/input.json out/ --runs 168 --G 0.5 10 --V 0.2 2 --epsilon 0.001 0.004 --seed 1001
+python exaca/make_runs.py exaca/input.json out/ --runs 168 --G 0.5 10 --V 0.2 2 --epsilon 0.001 0.004 --seed 1001
 ```
 
+`exaca/input.json` is the base input; each run sets G, V, epsilon, the seed and the output name in it.
 One value fixes a parameter, two give a log-uniform range; `--grid` takes lists and makes every combination
 (`--repeats` per combination). Writes `out/<name>/input.json` (output `<name>.vtk`), `out/directory.csv`,
 `out/tasks.txt` (longest run first) and `out/make_runs.json`; `python exaca/make_runs.py -h` for the options.
 
-One job simulates and extracts each run to `out/<name>/<name>.pkl`; existing VTKs and pickles are skipped. Vista CPU
-node (Horizon: the modules above, `-p gpu-dev`, account in capitals):
+One job simulates each run and extracts its run graph, `out/<name>/<name>.npz`; existing VTKs and run graphs are skipped.
+Vista CPU node (Horizon: the modules above, `-p gpu-dev`, account in capitals):
 
 ```
 #!/bin/bash
@@ -45,28 +46,21 @@ module load kokkos/4.5.01-omp
 source $WORK/anaconda3/bin/activate GNN
 REPO=<graphGNN>
 export OMPI_MCA_smsc=^knem EXACA=$REPO/external/ExaCA-install/bin/ExaCA
-export EXTRACT_ARGS="--orientations $REPO/external/ExaCA-install/share/ExaCA/GrainOrientationVectors.csv --features G,V,epsilon"
+export EXTRACT_ARGS="--orientations $REPO/external/ExaCA-install/share/ExaCA/GrainOrientationVectors.csv"
 $REPO/exaca/run_tasks.sh out
 ```
 
-Several nodes: a job array (`#SBATCH --array=0-3`). Then the dataset:
+Several nodes: a job array (`#SBATCH --array=0-3`). Then the dataset, with the features chosen here:
 
 ```
-python -m extract $(sed 's|.*|out/&/&.pkl|' out/tasks.txt) dataset_exaca.pkl
+python -m extract.dataset $(sed 's|.*|out/&/&.npz|' out/tasks.txt) dataset_exaca.pkl --features G,V,epsilon
 ```
 
-Other features: extract again from the run directories.
+Other features or scalings: build the dataset again from the same run graphs (`extract/README.md`).
+
+`out/directory.csv` records the campaign. Selected runs: list their run graphs in a file.
 
 ```
-python -m extract $(sed 's|.*|out/&|' out/tasks.txt) dataset_exaca.pkl \
-       --orientations external/ExaCA-install/share/ExaCA/GrainOrientationVectors.csv --features G,V
-```
-
-`out/directory.csv` records the campaign. Selected runs: filter its rows into a table in `out/` and extract with
-`--directory`:
-
-```
-awk -F, 'NR == 1 || $4 < 2e6' out/directory.csv > out/lowG.csv          # G < 2 K/um
-python -m extract dataset_lowG.pkl --directory out/lowG.csv \
-       --orientations external/ExaCA-install/share/ExaCA/GrainOrientationVectors.csv --features G,V,epsilon
+awk -F, 'NR > 1 && $4 < 2e6 {print "out/" $1 "/" $1 ".npz"}' out/directory.csv > lowG.txt          # G < 2 K/um
+python -m extract.dataset @lowG.txt dataset_lowG.pkl --features G,V,epsilon
 ```

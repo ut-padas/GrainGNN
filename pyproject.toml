@@ -1,4 +1,4 @@
-# Installs the `extract` package only (GrainGNN training samples from ExaCA stacks).
+# Installs the `extract` package only (run graphs and GrainGNN training samples from ExaCA stacks).
 # The training scripts at the repository root are not packaged; see requirements*.txt for them.
 [build-system]
 requires = ["setuptools>=61"]
@@ -21,6 +21,3 @@ graingnn-dataset = "extract.dataset:main"
 
 [tool.setuptools]
 packages = ["extract"]
-
-[tool.setuptools.package-data]
-extract = ["examples/*.json"]
