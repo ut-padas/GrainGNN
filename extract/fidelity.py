@@ -166,22 +166,19 @@ def stack_fidelity(ids, view_ids, traj):
 
 
 def summary(fidelity, traj):
-    """Two lines for the extraction log, over the valid layers: the cells that lose their id in the drawing (of
-    the stack and of its lower, middle and upper third), the grains left without a cell, and where the cells go."""
+    """Two lines for the extraction log, over the valid layers: the cells that lose their id in the drawing, the
+    grains left without a cell, and where the cells go."""
     count = dict(zip(KEYS, np.asarray(fidelity, float).T))
     count['cleanup'] = traj.report[:, [REPORT_KEYS.index(key) for key in ('island_cells', 'corner_cells')]].sum(axis=1)
     valid = np.asarray(traj.valid, bool)
     cells = np.prod([n - 2 * (not p) for n, p in zip(traj.shape, traj.periodic[::-1])])       # per layer, unpadded
-    third = 3 * np.arange(len(valid)) // max(len(valid), 1)
 
-    def share(key, layers=valid):
-        """The cells counted under `key` in `layers`, as a percentage of their cells."""
-        return f'{100 * count[key][layers].sum() / (cells * layers.sum()):.2f}%' if layers.any() else 'no valid layer'
+    def share(key):
+        """The cells counted under `key` in the valid layers, as a percentage of their cells."""
+        return f'{100 * count[key][valid].sum() / (cells * valid.sum()):.2f}%' if valid.any() else 'no valid layer'
 
-    lower, middle, upper = (share('lost', valid & (third == i)) for i in range(3))
     lost_grains = 100 * count['lost_grains'][valid].sum() / max(count['grains'][valid].sum(), 1)
     over = '' if valid.all() else f', over the {valid.sum()} valid layers'
-    return (f'drawn back, the graph loses {share("lost")} of the cells (lower third of the stack {lower}, middle {middle}, '
-            f'upper {upper}) and {lost_grains:.2f}% of the grains{over}\n'
+    return (f'drawn back, the graph loses {share("lost")} of the cells and {lost_grains:.2f}% of the grains{over}\n'
             f'of the cells, {share("painted")} are painted out by the view and {share("lost_view")} differ between the view '
             f'and the drawing (cleanup {share("cleanup")}, untiled {share("untiled")})')
