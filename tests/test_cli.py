@@ -81,14 +81,14 @@ def test_extract_writes_one_graph_per_run(tmp_path=None):
     t = Trajectory.load(os.path.join(graphs, 'run7.npz'))
     assert t.name == 'run7' and t.params == {'G': t.params['G'], 'V': t.params['V'], 'seed': 7}       # as the json gives them
     assert abs(t.params['G'] - 1.9) < 1e-9 and abs(t.params['V'] - 0.558) < 1e-9
-    assert t.pos_smooth is not None and t.smooth_window == 5 and np.isfinite(t.theta).all()         # orientations applied
+    assert np.isfinite(t.theta).all()                                                                # orientations applied
     lost = dict(zip(FIDELITY_KEYS, t.fidelity.sum(axis=0)))
     assert t.fidelity.shape == (t.n_layers, len(FIDELITY_KEYS)) and 0 < lost['lost'] < 0.2 * t.n_layers * np.prod(t.shape)
     again = os.path.join(d, 'again')
     run('extract.graph', *runs, again, '--orientations', csv, '--jobs', '2', '--check')             # spawn under -m
     assert sorted(os.listdir(again)) == ['run7.npz', 'run8.npz']
     u = Trajectory.load(os.path.join(again, 'run7.npz'))
-    assert u.params == t.params and np.array_equal(u.triple, t.triple) and np.array_equal(u.pos_smooth, t.pos_smooth, equal_nan=True)
+    assert u.params == t.params and np.array_equal(u.triple, t.triple) and np.array_equal(u.pos, t.pos, equal_nan=True)
     assert np.array_equal(u.fidelity, t.fidelity)
     cut = write_exaca_run(os.path.join(d, 'cut'), moving_seeds_stack(speed=0.5), seed=1)
     with open(os.path.join(cut, 'test.vtk'), 'r+') as f:
@@ -192,15 +192,6 @@ def test_check_failures_end_the_commands(tmp_path=None):
     finally:
         command.check_run, builder.check_samples = real
     assert os.listdir(os.path.join(d, 'checked')) == [] and not os.path.exists(os.path.join(d, 'dataset_x.pkl'))
-
-
-def test_even_smoothing_window_is_refused(tmp_path=None):
-    d = str(tmp_path or tempfile.mkdtemp())
-    run = write_exaca_run(os.path.join(d, 'run'), moving_seeds_stack(speed=0.5, seed=7), seed=7)
-    args = [run, os.path.join(d, 'graphs'), '--orientations', os.path.join(run, 'orient.csv'), '--smooth']
-    for n in ('4', '-1'):
-        assert f'--smooth {n}: 0 or an odd number of layers' in stderr_of(extract, args + [n])
-    assert not os.path.exists(os.path.join(d, 'graphs'))
 
 
 def test_dataset_errors_say_what_is_wrong(tmp_path=None):

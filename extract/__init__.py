@@ -12,7 +12,7 @@ one layer: the slice graph
 all layers: the run graph
   junction_matching  match_junctions: link the junctions of two consecutive layers (triple, then shared grains + distance)
   stack_tracking     track_stack: the slice graphs linked into slots, tracks and events
-  trajectory         Trajectory: the run graph in slot form with the run parameters, save/load, smooth_tracks
+  trajectory         Trajectory: the run graph in slot form with the run parameters, save/load
   graingnn_view      track_view: the stack and its run graph as GrainGNN can represent them
 for training
   features           Feature, PAPER, fit_features: run parameters as junction features, scaled when the dataset is built

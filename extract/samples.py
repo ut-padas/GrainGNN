@@ -90,7 +90,7 @@ def default_span(traj):
 class Prepared:
     """A Trajectory in sample units: positions and centroids in the unit square, areas as fractions of the slice."""
     traj: object
-    pos: np.ndarray            # (K, J, 2), smoothed when available
+    pos: np.ndarray            # (K, J, 2)
     centroid: np.ndarray       # (K, G, 2)
     area: np.ndarray           # (K, G)
     occupied: np.ndarray       # (K, J) bool
@@ -100,16 +100,15 @@ class Prepared:
     row_of: dict               # grain id -> row
 
 
-def prepare(traj, z_range_um, use_smooth):
-    """The Trajectory in sample units (Prepared); the smoothed positions when use_smooth and they exist."""
+def prepare(traj, z_range_um):
+    """The Trajectory in sample units (Prepared)."""
     H, W = traj.shape
     size = np.array([W, H], float)
-    pos = traj.pos_smooth if use_smooth and traj.pos_smooth is not None else traj.pos
     theta_x, theta_z = traj.theta[:, 0], traj.theta[:, 1]
     orient = np.nan_to_num(np.column_stack([np.cos(theta_x), np.sin(theta_x), np.cos(theta_z), np.sin(theta_z)]))
     z = np.arange(traj.n_layers) * traj.dz / z_range_um
     row_of = {int(g): r for r, g in enumerate(traj.gids.tolist())}
-    return Prepared(traj=traj, pos=pos / size, centroid=traj.centroid / size, area=traj.area / float(H * W),
+    return Prepared(traj=traj, pos=traj.pos / size, centroid=traj.centroid / size, area=traj.area / float(H * W),
                     occupied=traj.occupied(), alive=traj.alive(), orient=orient, z=z, row_of=row_of)
 
 
@@ -253,8 +252,8 @@ def run_info(traj, run_params):
     return info
 
 
-def build_samples(traj, G=None, R=None, span=None, stride=None, seed=None, z_range_um=Z_RANGE_UM, use_smooth=True,
-                  params=None, features=PARAM_FEATURES):
+def build_samples(traj, G=None, R=None, span=None, stride=None, seed=None, z_range_um=Z_RANGE_UM, params=None,
+                  features=PARAM_FEATURES):
     """The samples of a run graph: one for every layer k = 0, stride, 2 stride, ... with k + span inside the stack,
     as a list of namespaces (module docstring). A layer is skipped when it, k + span or k - span is not valid. The
     box must be periodic in x and y: a junction on a wall has no third grain.
@@ -262,7 +261,6 @@ def build_samples(traj, G=None, R=None, span=None, stride=None, seed=None, z_ran
     span        layers between a state and its labels (default: default_span)
     stride      layers between samples (default: span // 2)
     z_range_um  the height z and span are fractions of
-    use_smooth  the smoothed junction positions where the run graph has them
     features    the run parameters on the junctions: Feature objects (features.fit_features), or names with a fixed
                 scaling (features.PAPER)
     params      run parameters added to those of the run graph; G, R (= V) and seed are short for three of them
@@ -274,7 +272,7 @@ def build_samples(traj, G=None, R=None, span=None, stride=None, seed=None, z_ran
     span = int(span) if span else default_span(traj)
     stride = max(1, int(stride) if stride else span // 2)
     span_feature = span * traj.dz / z_range_um
-    prep = prepare(traj, z_range_um, use_smooth)
+    prep = prepare(traj, z_range_um)
     run_params = {**traj.params, **(params or {})}
     run_params.update({key: value for key, value in (('G', G), ('V', R), ('seed', seed)) if value is not None})
     features = as_features(features)

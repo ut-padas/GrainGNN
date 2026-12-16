@@ -67,7 +67,7 @@ def span_sum(shape, row, first, stop, value):
     return total.reshape(H, W + 1)[:, :W].cumsum(axis=1).astype(int)
 
 
-def layer_cycles(traj, k, smooth):
+def layer_cycles(traj, k):
     """The closed boundary cycles of layer k, for draw_layer: (a, b, edge, grain, cycle, boxes).
 
     a, b    (E, 2) the ends of every edge: a at its lower slot, b where its vector leads from there
@@ -75,8 +75,7 @@ def layer_cycles(traj, k, smooth):
     boxes   (sides, 2) whole boxes from the first junction of the cycle to end a of the side's edge
     """
     size, periodic = np.array(traj.shape[::-1]), np.array(traj.periodic, bool)
-    pos = traj.pos_smooth if smooth and traj.pos_smooth is not None else traj.pos
-    xy = np.round(pos[k] * LATTICE) / LATTICE
+    xy = np.round(traj.pos[k] * LATTICE) / LATTICE
     e = traj.edges_of(k)
     ends, pair, vector = traj.edge_slots[e], traj.edge_pair[e], traj.edge_vector[e]
     known = np.isfinite(xy[ends]).all(axis=(1, 2))
@@ -134,14 +133,13 @@ def wrap_spans(row, first, stop, label, shape, periodic):
     return row[inside], first[inside].clip(0, W), stop[inside].clip(0, W), label[inside]
 
 
-def draw_layer(traj, k, smooth=True):
+def draw_layer(traj, k):
     """The grain id whose polygon covers each cell centre of layer k, (H, W) int32; -1 where none or several do.
 
-    smooth   draw from pos_smooth when the trajectory has it, else from pos
     (H, W) is traj.shape, padded for a walled stack. An edge runs to the periodic image of its second end that its
     vector gives. A cycle that does not close, in an invalid layer or around a periodic axis, is not drawn.
     """
-    a, b, edge, grain, cycle, boxes = layer_cycles(traj, k, smooth)
+    a, b, edge, grain, cycle, boxes = layer_cycles(traj, k)
     row, first, stop, label = row_spans(a, b, edge, grain, cycle, boxes, traj.shape)
     row, first, stop, label = wrap_spans(row, first, stop, label, traj.shape, traj.periodic)
     cover = span_sum(traj.shape, row, first, stop, np.ones(len(row)))          # polygons over every cell centre
@@ -149,18 +147,17 @@ def draw_layer(traj, k, smooth=True):
     return np.r_[-1, traj.gids][np.where(cover == 1, who, 0)].astype(np.int32)
 
 
-def stack_fidelity(ids, view_ids, traj, smooth=True):
+def stack_fidelity(ids, view_ids, traj):
     """(K, len(KEYS)) int32: per layer, the cells and grains lost between the original ids, the view and the graph.
 
     ids        (K, H, W) original grain ids
     view_ids   (K, H, W) ids of the GrainGNN view, the stack `traj` was tracked on
-    smooth     as in draw_layer
     """
     H, W = ids.shape[1:]
     pad = [(n - m) // 2 for n, m in zip(traj.shape, (H, W))]                    # walled axes are padded by one cell
     out = np.zeros((traj.n_layers, len(KEYS)), np.int32)
     for k in range(traj.n_layers):
-        drawn = draw_layer(traj, k, smooth)[pad[0]:pad[0] + H, pad[1]:pad[1] + W]
+        drawn = draw_layer(traj, k)[pad[0]:pad[0] + H, pad[1]:pad[1] + W]
         grains = np.unique(ids[k])
         count = dict(painted=(view_ids[k] != ids[k]).sum(), lost=(drawn != ids[k]).sum(), lost_view=(drawn != view_ids[k]).sum(),
                      untiled=(drawn < 0).sum(), grains=len(grains), lost_grains=len(grains) - np.isin(grains, drawn).sum())

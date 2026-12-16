@@ -11,7 +11,7 @@ from test_slice_graph import voronoi_image as walled_image
 from extract.grain_field import Field
 from extract.slice_graph import build_slice_graph
 from extract.stack_tracking import track_stack
-from extract.trajectory import smooth_tracks, REPORT_KEYS
+from extract.trajectory import REPORT_KEYS
 from extract.graingnn_view import track_view
 from extract.periodic_grid import wrap_delta
 from extract.samples import build_samples, EDGE_TYPES, Z_RANGE_UM
@@ -23,11 +23,10 @@ K0 = 30                                                   # the layer of the Exa
 
 
 def extract(ids, cell=1.0, dz=1.0, span=3):
-    """(raw, view, view ids, samples of the smoothed view) of a stack."""
+    """(raw, view, view ids, samples of the view) of a stack."""
     field = Field(ids=np.ascontiguousarray(ids), cell=cell, dz=dz)
     raw = track_stack(field)
     view, vfield, *_ = track_view(field, raw=raw)
-    smooth_tracks(view, 5)
     samples = build_samples(view, 2.0, 1.0, span=span)
     return raw, view, vfield.ids, samples
 
@@ -187,7 +186,6 @@ def fake_event(t, kind, k, grain):
 
 def test_trajectory_corruptions_are_caught():
     raw = copy.deepcopy(exaca()[1])
-    smooth_tracks(raw, 5)
     assert check_trajectory(raw, view=False) == []
     W = raw.shape[1]
     e0, j0, j1, g0 = int(raw.edge_offsets[K0]), occupied(raw), lasting(raw), present(raw)
@@ -201,8 +199,6 @@ def test_trajectory_corruptions_are_caught():
          lambda t: put(t.triple, (K0, j0), sorted([*t.triple[K0, j0, :2].tolist(), int(t.gids[absent(t)])]))),
         ('junction position outside the slice', lambda t: put(t.pos, (K0, j0, 0), -3.0)),
         ('junction position far from its corner', lambda t: put(t.pos, (K0, j0), (t.pos_raw[K0, j0] + 3) % W)),
-        ('smoothed position missing or outside the slice', lambda t: put(t.pos_smooth, (K0, j0), np.nan)),
-        ('smoothed position in an empty slot', lambda t: put(t.pos_smooth, empty(t), 1.0)),
         ('track id twice in a layer', lambda t: put(t.track, (K0, occupied(t, n=1)), t.track[K0, j0])),
         ('track not in one slot over consecutive layers', lambda t: put(t.track, (K0, j1), t.track.max() + 1)),
         ('track changes more than one grain in a layer', lambda t: put(t.triple, (K0, j1), t.triple[K0, unlike(t, j1)])),
@@ -281,8 +277,6 @@ def test_sample_corruptions_are_caught():
     stale = copy.deepcopy(view)
     stale.valid[k] = False
     assert has(check_samples([base], stale), 'sample at an invalid layer')
-    raw_track = build_samples(view, 2.0, 1.0, span=3, use_smooth=False)
-    assert check_samples(raw_track, view) == [], 'samples cut from the unsmoothed track'
 
 
 def run_through(graph):

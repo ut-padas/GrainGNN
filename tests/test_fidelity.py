@@ -21,10 +21,10 @@ def static(S, **kwargs):
     return track_stack(Field(ids=np.stack([S, S]), cell=1.0, dz=1.0), **kwargs)
 
 
-def polygons(traj, k, smooth=True):
+def polygons(traj, k):
     """grain id -> corners (n, 2) of each of its boundary cycles: a walk in python from junction to junction, each
     taken along the edge from the one before."""
-    pos = traj.pos_smooth[k] if smooth and traj.pos_smooth is not None else traj.pos[k]
+    pos = traj.pos[k]
     e = traj.edges_of(k)
     slots = traj.edge_slots[e]
     vector = image_near(pos[slots[:, 1]] - pos[slots[:, 0]], traj.edge_vector[e], traj.shape, traj.periodic)
@@ -52,7 +52,7 @@ def polygons(traj, k, smooth=True):
     return out
 
 
-def reference(traj, k, smooth=True, eps=1e-5):
+def reference(traj, k, eps=1e-5):
     """(grain id per cell, -1 where none or several polygons hold its centre; the cells whose centre is farther
     than eps from every edge), with matplotlib's point-in-polygon test on every image of every polygon."""
     Path = pytest.importorskip('matplotlib.path').Path
@@ -60,7 +60,7 @@ def reference(traj, k, smooth=True, eps=1e-5):
     yy, xx = np.mgrid[0:H, 0:W]
     centres = np.column_stack([xx.ravel(), yy.ravel()]).astype(float)
     count, who, sure = np.zeros(H * W, int), np.zeros(H * W, int), np.ones(H * W, bool)
-    for g, cycles in polygons(traj, k, smooth).items():
+    for g, cycles in polygons(traj, k).items():
         for xy in cycles:
             if len(xy) < 3:
                 continue
@@ -76,20 +76,19 @@ def reference(traj, k, smooth=True, eps=1e-5):
 
 def test_voronoi_layers_match_point_in_polygon():
     ids = moving_seeds_stack(speed=0.5, layers=6)
-    traj = track_stack(Field(ids=ids, cell=1.0, dz=1.0), smooth=5)
-    for smooth in (True, False):
-        for k in (0, 3, 5):
-            drawn = draw_layer(traj, k, smooth)
-            want, sure = reference(traj, k, smooth)
-            assert drawn.shape == ids[k].shape and drawn.dtype == np.int32
-            assert sure.mean() > 0.999 and (drawn[sure] == want[sure]).all()
-            assert (drawn >= 0).all(), 'straight Voronoi edges: every cell is covered once'
-            assert (drawn != ids[k]).mean() < 0.02
+    traj = track_stack(Field(ids=ids, cell=1.0, dz=1.0))
+    for k in (0, 3, 5):
+        drawn = draw_layer(traj, k)
+        want, sure = reference(traj, k)
+        assert drawn.shape == ids[k].shape and drawn.dtype == np.int32
+        assert sure.mean() > 0.999 and (drawn[sure] == want[sure]).all()
+        assert (drawn >= 0).all(), 'straight Voronoi edges: every cell is covered once'
+        assert (drawn != ids[k]).mean() < 0.02
 
 
 def test_edges_longer_than_half_the_box():
     ids = few_grains_stack()
-    traj = track_stack(Field(ids=ids, cell=1.0, dz=1.0), smooth=5)
+    traj = track_stack(Field(ids=ids, cell=1.0, dz=1.0))
     for k in range(traj.n_layers):
         assert (np.abs(traj.edge_vector[traj.edges_of(k)]).max(1) > ids.shape[1] / 2).any()
         drawn = draw_layer(traj, k)
@@ -222,7 +221,7 @@ def test_broken_cycle_is_left_undrawn():
 def test_counts_of_a_view():
     ids, g = shrinking_stack(layers=8)
     field = Field(ids=ids, cell=1.0, dz=1.0)
-    view, vfield, schedule, painted, _ = track_view(field, smooth=5)
+    view, vfield, schedule, painted, _ = track_view(field)
     f = stack_fidelity(ids, vfield.ids, view)
     assert f.shape == (8, len(KEYS)) and f.dtype == np.int32
     count = dict(zip(KEYS, f.T))
@@ -234,8 +233,6 @@ def test_counts_of_a_view():
     for k in range(len(ids)):
         drawn = draw_layer(view, k)
         assert count['lost'][k] == (drawn != ids[k]).sum() and count['lost_view'][k] == (drawn != vfield.ids[k]).sum()
-    plain = stack_fidelity(ids, vfield.ids, view, smooth=False)
-    assert (plain[:, [0, 4]] == f[:, [0, 4]]).all() and (plain != f).any()
 
     lines = summary(f, view).split('\n')
     assert len(lines) == 2 and 'valid layers' not in lines[0]

@@ -11,7 +11,6 @@ import multiprocessing
 from collections import Counter
 from .exaca_reader import read_vtk, exaca_theta, exaca_run, read_directory, directory_runs, table_row
 from .stack_tracking import slice_graphs, track_stack
-from .trajectory import smooth_tracks
 from .graingnn_view import track_view, summary as view_summary
 from .fidelity import stack_fidelity, summary as fidelity_summary
 from .checks import check_run, require_valid, Invalid
@@ -32,8 +31,6 @@ def save_graph(run, args):
     view = track_view(field, raw=raw, graphs=graphs)
     traj = view.traj
     log(name, view_summary(raw, view) + f'\nparameters {run["params"]}')
-    if args.smooth > 1:
-        smooth_tracks(traj, args.smooth)
     traj.fidelity = stack_fidelity(field.ids, view.field.ids, traj)
     log(name, fidelity_summary(traj.fidelity, traj))
     if args.check:
@@ -119,13 +116,10 @@ def main(argv=None):
                         'of those files; otherwise the run directories named in it, next to it, are added as sources')
     parser.add_argument('--orientations', required=True, help='ExaCA orientation csv, share/ExaCA/GrainOrientationVectors.csv')
     parser.add_argument('--theta-x', choices=('tilted', 'lateral'), default='tilted', help='ExaCA theta_x definition (exaca_theta)')
-    parser.add_argument('--smooth', type=int, default=5, help='smooth_tracks window in layers, odd; 0 keeps the raw positions')
     parser.add_argument('--check', action='store_true', help='verify the graph of every run before it is saved (checks)')
     parser.add_argument('--jobs', type=int, default=1, help='runs extracted in parallel')
     parser.add_argument('-v', '--verbose', action='store_true')
     args = parser.parse_args(argv)
-    if args.smooth < 0 or (args.smooth > 0 and args.smooth % 2 == 0):
-        parser.error(f'--smooth {args.smooth}: 0 or an odd number of layers')
     try:
         runs, args.out = find_runs(args)
     except (OSError, ValueError) as e:

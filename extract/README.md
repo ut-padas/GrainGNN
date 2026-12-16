@@ -33,7 +33,6 @@ python -m extract.graph graphs/ --directory out/directory.csv --orientations Gra
 | `--dataset VTK ...` | | VTK files; the row of `Data1.vtk` in the `--directory` table is `Data1` or `1`, `G` in K/m |
 | `--directory TABLE` | | with `--dataset`: the parameters of those files; alone: the run directories named in it, next to it |
 | `--orientations CSV` | | required: `share/ExaCA/GrainOrientationVectors.csv` of the ExaCA install |
-| `--smooth N` | 5 | layers of the line fit along z on the junction tracks, odd; `0`: none |
 | `--theta-x` | tilted | azimuth of the tilted `<100>` axis, or `lateral` for the in-plane axis |
 | `--check` | | verify the graph of every run before it is saved |
 | `--jobs N` | 1 | runs in parallel |

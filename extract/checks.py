@@ -338,8 +338,6 @@ def shape_violations(traj):
     shapes = dict(report=(K, len(REPORT_KEYS)), theta=(G, 2), area=(K, G), centroid=(K, G, 2), n_sides=(K, G),
                   pos=(K, J, 2), pos_raw=(K, J, 2), triple=(K, J, 3), track=(K, J), edge_offsets=(K + 1,),
                   edge_slots=(E, 2), edge_pair=(E, 2), edge_len_path=(E,), edge_vector=(E, 2))
-    if traj.pos_smooth is not None:
-        shapes['pos_smooth'] = (K, J, 2)
     wrong = [name for name, shape in shapes.items() if np.shape(getattr(traj, name)) != shape]
     if wrong:
         return [f'array shapes: {len(wrong)} (first: {wrong[0]})']
@@ -366,9 +364,6 @@ def check_slots(layers, found):
               occupied & ~(inside(traj.pos, traj.shape) & inside(traj.pos_raw, traj.shape)), at_slot)
     found.add('junction position far from its corner',
               occupied & apart(traj.pos, traj.pos_raw, traj.shape, traj.periodic, MAX_SHIFT + TOL), at_slot)
-    if traj.pos_smooth is not None:
-        found.add('smoothed position missing or outside the slice', occupied & ~inside(traj.pos_smooth, traj.shape), at_slot)
-        found.add('smoothed position in an empty slot', ~occupied & ~np.isnan(traj.pos_smooth).all(-1), at_slot)
 
 
 def check_tracks(layers, found):
@@ -837,7 +832,6 @@ def check_samples(samples, traj, z_range_um=None):
     edges       the edges of layer k in both directions; length, event, target and mask by the rules of samples.py
     push/pull   three push edges per junction from its triple, pull = push reversed, weights = distances in the unit
                 square; vertex2joint and gids
-    The junction positions are pos_smooth or pos, whichever more samples reproduce.
     """
     wrong = shape_violations(traj)
     if wrong:
@@ -852,13 +846,7 @@ def check_samples(samples, traj, z_range_um=None):
             k = int(s.physical_params['height'])
             sound.append((s, k, f'sample {i} (layer {k})'))
 
-    def reproduced(positions):
-        """The number of samples whose junction positions are those of `positions`."""
-        here = layers.occupied
-        return sum(not differ(s.feature_dicts['joint'][here[k], :2], positions[k, here[k]]).any() for s, k, _ in sound)
-
-    size = np.array([traj.shape[1], traj.shape[0]], float)
-    positions = max((pos / size for pos in (traj.pos_smooth, traj.pos) if pos is not None), key=reproduced)
+    positions = traj.pos / np.array([traj.shape[1], traj.shape[0]], float)
     run = None
     for s, k, at in sound:
         check_sample(layers, found, s, at, positions, z_range_um)

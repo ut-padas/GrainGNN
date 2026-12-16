@@ -124,7 +124,7 @@ def changed_graphs(graphs, old, new, wall_id=None, **slice_kwargs):
     return slice_graphs(new, wall_id, graphs, **slice_kwargs)
 
 
-def track_view(field, raw=None, wall_id=None, rounds=MAX_ROUNDS, verbose=False, graphs=None, max_jump=None, smooth=0,
+def track_view(field, raw=None, wall_id=None, rounds=MAX_ROUNDS, verbose=False, graphs=None, max_jump=None,
                **slice_kwargs):
     """Track the GrainGNN view of `field`. Returns a View.
     The layers beyond the view (view_field) are tracked as they are and marked invalid.
@@ -134,7 +134,7 @@ def track_view(field, raw=None, wall_id=None, rounds=MAX_ROUNDS, verbose=False, 
     rounds        paint-and-track rounds before RuntimeError
     verbose       track_stack prints a line per layer in every round
     graphs        the slice graphs of `field` if already built (slice_graphs); those of unpainted layers are reused
-    max_jump, smooth, slice_kwargs    passed to track_stack, slice_kwargs also to slice_graphs
+    max_jump, slice_kwargs    passed to track_stack, slice_kwargs also to slice_graphs
     """
     if raw is None:
         graphs = graphs if graphs is not None else slice_graphs(field, wall_id, **slice_kwargs)
@@ -145,7 +145,7 @@ def track_view(field, raw=None, wall_id=None, rounds=MAX_ROUNDS, verbose=False, 
         painted_stack, n_painted, beyond = view_field(field, schedule, wall_id)
         graphs = changed_graphs(graphs, graphs_of, painted_stack, wall_id, **slice_kwargs)
         graphs_of = painted_stack
-        traj = track_stack(painted_stack, wall_id=wall_id, max_jump=max_jump, smooth=smooth, verbose=verbose, graphs=graphs)
+        traj = track_stack(painted_stack, wall_id=wall_id, max_jump=max_jump, verbose=verbose, graphs=graphs)
         traj.valid[beyond] = False
         earlier = {g: k for g, k in view_onsets(traj).items() if k < schedule.get(g, traj.n_layers)}
         if not earlier:                                        # the painting has left no further grain to end

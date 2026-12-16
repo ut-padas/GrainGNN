@@ -137,7 +137,7 @@ def test_long_edges_keep_their_length():
     assert traj.valid.all()
     length = [dict(zip(map(tuple, np.sort(traj.edge_slots[traj.edges_of(k)], 1).tolist()),
                        (np.hypot(*traj.edge_vector[traj.edges_of(k)].T) / n).tolist())) for k in range(traj.n_layers)]
-    samples = build_samples(traj, 1.0, 1.0, span=2, stride=1, use_smooth=False)
+    samples = build_samples(traj, 1.0, 1.0, span=2, stride=1)
     assert len(samples) == 4
     for s in samples:
         k = s.physical_params['height']

@@ -8,7 +8,7 @@ from extract.slice_graph import build_slice_graph
 from extract import stack_tracking
 from extract.stack_tracking import slice_graphs, track_stack
 from extract.junction_matching import match_junctions, distance
-from extract.trajectory import Trajectory, smooth_tracks, read_meta, ARRAY_FIELDS, FIDELITY_KEYS
+from extract.trajectory import Trajectory, read_meta, ARRAY_FIELDS, FIDELITY_KEYS
 from extract.periodic_grid import wrap_delta, image_near
 from extract.checks import check_trajectory
 
@@ -48,23 +48,14 @@ def test_static_stack_has_constant_tracks_and_no_events():
     assert np.allclose(traj.pos, traj.pos[0])
 
 
-def test_drifting_stack_tracks_every_junction_and_smoothing_is_exact():
+def test_drifting_stack_tracks_every_junction():
     S = voronoi_image(seeds()); n = S.shape[0]
     ids = np.stack([np.roll(np.roll(S, k, 0), 2 * k, 1) for k in range(6)])      # each layer moves by (2, 1) cells
-    traj = track_stack(Field(ids=ids, cell=1.0, dz=1.0), smooth=5)
+    traj = track_stack(Field(ids=ids, cell=1.0, dz=1.0))
     check_against_slices(traj, ids)
     assert len(traj.events) == 0 and (traj.track >= 0).all()
     step = np.diff(traj.pos, axis=0)
     assert np.allclose(wrap_delta(step[..., 0], n, True), 2) and np.allclose(wrap_delta(step[..., 1], n, True), 1)
-    assert traj.smooth_window == 5
-    d = traj.pos_smooth - traj.pos
-    assert np.allclose(wrap_delta(d[..., 0], n, True), 0, atol=1e-8) and np.allclose(wrap_delta(d[..., 1], n, True), 0, atol=1e-8)
-    try:
-        smooth_tracks(traj, 4)                                       # not centred: off by half a layer's drift
-    except ValueError as err:
-        assert 'odd' in str(err)
-    else:
-        raise AssertionError('an even smoothing window')
 
 
 def shrinking_stack(layers=8):
@@ -242,7 +233,7 @@ def test_edge_vectors_are_those_of_the_slices():
 
 def test_save_load_roundtrip(tmp_path=None):
     ids, _ = shrinking_stack(layers=4)
-    traj = track_stack(Field(ids=ids, cell=0.5, dz=0.25, z0=2.0, source='synthetic'), smooth=3)
+    traj = track_stack(Field(ids=ids, cell=0.5, dz=0.25, z0=2.0, source='synthetic'))
     traj.name, traj.params = 'run1', {'G': 1.9, 'seed': 7, 'material': 'a.json'}
     path = os.path.join(tmp_path or os.environ.get('TMPDIR', '/tmp'), 'traj_test.npz')
     traj.save(path); back = Trajectory.load(path)
@@ -254,15 +245,16 @@ def test_save_load_roundtrip(tmp_path=None):
     assert read_meta(path)['params'] == traj.params and read_meta(path)['shape'] == list(traj.shape)
     for name in ('area', 'triple', 'track', 'edge_slots', 'edge_pair', 'edge_vector', 'valid'):
         assert np.array_equal(getattr(traj, name), getattr(back, name)), name
-    assert np.allclose(traj.pos, back.pos, equal_nan=True) and np.allclose(traj.pos_smooth, back.pos_smooth, equal_nan=True)
+    assert np.allclose(traj.pos, back.pos, equal_nan=True)
     assert back.events.dtype == traj.events.dtype and len(back.events) == len(traj.events)
-    assert back.cell == 0.5 and back.dz == 0.25 and back.z0 == 2.0 and back.smooth_window == 3
+    assert back.cell == 0.5 and back.dz == 0.25 and back.z0 == 2.0
     assert np.allclose(back.heights(), 2.0 + 0.25 * np.arange(4))
-    with np.load(path) as data:                                     # saved with one more report column, elsewhere
+    with np.load(path) as data:                                     # saved elsewhere: one more report column, a smoothed copy
         saved = {name: data[name] for name in data.files}
     meta = json.loads(str(saved['meta']))
     meta['report_keys'].insert(5, 'split_clusters')
     saved['report'] = np.insert(saved['report'], 5, 9, axis=1)
+    saved['pos_smooth'], meta['smooth_window'] = saved['pos'], 5
     np.savez(path, **{**saved, 'meta': json.dumps(meta)})
     assert np.array_equal(Trajectory.load(path).report, traj.report)
     os.remove(path)

@@ -20,7 +20,7 @@ import numpy as np
 from .slice_graph import build_slice_graph
 from .periodic_grid import distance
 from .junction_matching import match_junctions
-from .trajectory import Trajectory, REPORT_KEYS, EVENT_DTYPE, smooth_tracks, NONE2
+from .trajectory import Trajectory, REPORT_KEYS, EVENT_DTYPE, NONE2
 
 
 
@@ -213,14 +213,13 @@ def grain_layers(graphs, row):
     return dict(valid=valid, report=report, area=area, centroid=centroid, n_sides=n_sides)
 
 
-def track_stack(field, wall_id=None, max_jump=None, smooth=0, verbose=False, graphs=None, **slice_kwargs):
+def track_stack(field, wall_id=None, max_jump=None, verbose=False, graphs=None, **slice_kwargs):
     """The slice graphs of `field` linked into a Trajectory.
 
     field         extract.grain_field.Field
     wall_id       passed to build_slice_graph for non-periodic axes
     max_jump      cells; the farthest a junction may move between layers while changing its triple (None: no limit;
                   sharing two grains already confines the candidates to one grain boundary)
-    smooth        window in layers for smooth_tracks, odd (0 or 1: no smoothing)
     graphs        the slice graphs when already built (slice_graphs with the same wall_id and slice_kwargs)
     slice_kwargs  further arguments of build_slice_graph (cleanup, fit_len, refine)
     """
@@ -252,6 +251,4 @@ def track_stack(field, wall_id=None, max_jump=None, smooth=0, verbose=False, gra
     traj = Trajectory(shape=graphs[0].shape, periodic=field.periodic, cell=field.cell, dz=field.dz, z0=field.z0,
                       source=field.source, gids=gids.astype(np.int32), theta=theta, events=np.array(events, dtype=EVENT_DTYPE),
                       **grains, **pack_layers(junction_layers, edge_layers, table.n_slots))
-    if smooth > 1:
-        smooth_tracks(traj, smooth)
     return traj
