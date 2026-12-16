@@ -10,7 +10,7 @@ version = "0.1.0"
 description = "GrainGNN training samples from ExaCA grain-id stacks"
 readme = "extract/README.md"
 requires-python = ">=3.9"
-dependencies = ["numpy>=1.24", "scipy>=1.10", "vtk>=9.2"]
+dependencies = ["numpy>=1.24", "scipy>=1.10"]
 
 [project.optional-dependencies]
 test = ["pytest"]
