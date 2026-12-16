@@ -1,11 +1,11 @@
-"""The grain-id stack shared by all layers of the extractor."""
+"""The grain-id stack that every stage of the extractor reads."""
 from dataclasses import dataclass, field
 import numpy as np
 
 
 @dataclass
 class Field:
-    """Integer grain ids as ids[k, y, x]; k is a z cell layer (3D field) or a frame (slice stack)."""
+    """Integer grain ids as ids[k, y, x]; k is a layer of cells along z."""
     ids: np.ndarray                             # int32 [nk, ny, nx]
     cell: float                                 # in-plane cell size (um)
     dz: float                                   # spacing between consecutive k (um)
@@ -16,9 +16,5 @@ class Field:
 
     @property
     def nk(self):
-        """Number of layers (or frames)."""
+        """Number of layers."""
         return self.ids.shape[0]
-
-    def height(self, k):
-        """Height of layer k in um."""
-        return self.z0 + k * self.dz

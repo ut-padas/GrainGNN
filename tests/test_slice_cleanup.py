@@ -2,13 +2,51 @@
 import sys, os, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from extract.periodic_grid import connected_components
-from extract.slice_cleanup import remove_islands, split_bad_corners, corner_blocks, corner_degree
+from extract.slice_cleanup import remove_islands, split_bad_corners, corner_blocks, corner_degree, island_mask
 
 
 def test_components_join_across_periodic_seams_only():
     S = np.full((10, 10), 2, np.int32); S[:, :2] = 1; S[:, -1] = 1          # grain 1 wraps across the x seam
     lab, n = connected_components(S, (True, True)); assert n == 2 and lab[0, 0] == lab[0, -1]
     lab, n = connected_components(S, (False, False)); assert n == 3 and lab[0, 0] != lab[0, -1]
+
+
+def flood_labels(S, periodic):
+    """Pieces of equal id by a flood fill from every cell in raster order."""
+    H, W = S.shape; lab = np.full((H, W), -1); n = 0
+    for i0 in range(H):
+        for j0 in range(W):
+            if lab[i0, j0] >= 0: continue
+            lab[i0, j0] = n; stack = [(i0, j0)]
+            while stack:
+                i, j = stack.pop()
+                for a, b in ((i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)):
+                    a, b = (a % H if periodic[1] else a), (b % W if periodic[0] else b)
+                    if 0 <= a < H and 0 <= b < W and lab[a, b] < 0 and S[a, b] == S[i, j]:
+                        lab[a, b] = n; stack.append((a, b))
+            n += 1
+    return lab, n
+
+
+def test_components_are_the_flood_fill_pieces_in_raster_order():
+    rng = np.random.default_rng(0)
+    for case in range(60):
+        H, W = rng.integers(1, 14, 2)
+        S = rng.integers(0, 3, (H, W)).astype(np.int32)
+        periodic = (bool(case & 1), bool(case & 2))
+        lab, n = connected_components(S, periodic); want, m = flood_labels(S, periodic)
+        assert n == m and np.array_equal(lab, want), (case, S)
+
+
+def test_one_repaint_leaves_no_island():
+    rng = np.random.default_rng(1)
+    for case in range(40):
+        S = np.kron(rng.integers(0, 4, (6, 6)), np.ones((3, 3), int)).astype(np.int32)
+        specks = rng.random(S.shape) < 0.15; S[specks] = rng.integers(0, 5, int(specks.sum()))
+        periodic = (bool(case & 1), bool(case & 2))
+        C, n = remove_islands(S, periodic)
+        assert n == island_mask(S, periodic).sum() > 0 and not island_mask(C, periodic).any()
+        assert (C != S).sum() <= n and np.array_equal(C[~island_mask(S, periodic)], S[~island_mask(S, periodic)])
 
 
 def test_remove_islands_keeps_largest_piece_and_single_cell_grains():
@@ -25,6 +63,15 @@ def test_island_across_periodic_seam_is_one_piece():
     C, n = remove_islands(S, (True, True)); assert n == 0 and np.array_equal(C, S)
     C, n = remove_islands(S, (False, False)); assert n == 10 and (C[:, -1] == 2).all() and (C[:, :2] == 1).all()
 
+
+def test_the_wall_keeps_its_cells_and_takes_none():
+    S = np.ones((10, 12), np.int32); S[:, 6:-1] = 2
+    S[:, 0] = S[:, -1] = 0                                                    # one walled axis: two wall strips
+    S[4, 1] = 2                                                               # an island of 2 against the wall
+    C, n = remove_islands(S, (False, True), wall_id=0)
+    assert n == 1 and C[4, 1] == 1 and (C[:, 0] == 0).all() and (C[:, -1] == 0).all()
+    C, n = remove_islands(S, (False, True))                                   # without wall_id the wall is a grain
+    assert (C[:, -1] != 0).all()
 
 def test_split_bad_corners_does_not_wrap_on_a_walled_axis():
     A, B, C, D = 1, 2, 3, 4
