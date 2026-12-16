@@ -5,7 +5,7 @@ Created on Fri Sep 30 15:35:27 2022
 
 @author: yigongqin
 """
-import argparse, time, dill, random, os
+import argparse, time, dill, random, os, shutil
 import numpy as np
 import matplotlib.pyplot as plt
 import torch
@@ -424,6 +424,9 @@ if __name__=='__main__':
     if not os.path.exists(args.model_dir):
         os.makedirs(args.model_dir)                
     torch.save(model.state_dict(), args.model_dir + args.prefix + args.model_type + str(model_id) + '.pt')
+    spec = 'dataset_' + args.dataset + '.json'                     # the features of the dataset (extract.dataset)
+    if os.path.exists(spec):
+        shutil.copy(spec, args.model_dir + args.prefix + args.model_type + str(model_id) + '.json')
     
     
     fig, ax = plt.subplots() 
