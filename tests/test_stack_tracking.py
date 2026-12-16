@@ -1,12 +1,16 @@
-"""Tests for extract.stack_tracking (layer 2): synthetic stacks with a steady drift, a shrinking grain and moving
-Voronoi seeds. Run with pytest or `python tests/test_stack_tracking.py`."""
-import sys, os, numpy as np
+"""Tests for extract.stack_tracking: synthetic stacks with a steady drift, a shrinking grain and moving
+Voronoi seeds, the edge vectors of few grains, the reuse of slice graphs, and save/load.
+Run with pytest or `python tests/test_stack_tracking.py`."""
+import sys, os, json, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from extract.grain_field import Field
 from extract.slice_graph import build_slice_graph
-from extract.stack_tracking import track_stack
-from extract.trajectory import Trajectory, smooth_tracks
-from extract.periodic_grid import wrap_delta
+from extract import stack_tracking
+from extract.stack_tracking import slice_graphs, track_stack
+from extract.junction_matching import match_junctions, distance
+from extract.trajectory import Trajectory, smooth_tracks, read_meta, ARRAY_FIELDS, FIDELITY_KEYS
+from extract.periodic_grid import wrap_delta, image_near
+from extract.checks import check_trajectory
 
 
 def voronoi_image(pts, n=120):
@@ -55,6 +59,12 @@ def test_drifting_stack_tracks_every_junction_and_smoothing_is_exact():
     assert traj.smooth_window == 5
     d = traj.pos_smooth - traj.pos
     assert np.allclose(wrap_delta(d[..., 0], n, True), 0, atol=1e-8) and np.allclose(wrap_delta(d[..., 1], n, True), 0, atol=1e-8)
+    try:
+        smooth_tracks(traj, 4)                                       # not centred: off by half a layer's drift
+    except ValueError as err:
+        assert 'odd' in str(err)
+    else:
+        raise AssertionError('an even smoothing window')
 
 
 def shrinking_stack(layers=8):
@@ -102,6 +112,11 @@ def moving_seeds_stack(speed, layers=10, ngrains=24, seed=11, n=120):
     return np.stack([voronoi_image((pts + k * vel) % n, n) for k in range(layers)])
 
 
+def few_grains_stack(seed=8, layers=6):
+    """Eight moving grains in the box: valid layers with edges longer than half the box (seed 11: with switches)."""
+    return moving_seeds_stack(0.5, layers=layers, ngrains=8, seed=seed)
+
+
 def lost_pairs(traj):
     lost = 0
     for k in range(1, traj.n_layers):
@@ -140,17 +155,116 @@ def test_fast_seeds_overlapping_switches_keep_identities():
     assert (switches['pair_new'] < 0).any(), 'fast seeds: some switches overlap within one layer step'
 
 
+def test_changed_junctions_keep_two_grains_and_stay_within_max_jump():
+    graphs = slice_graphs(Field(ids=moving_seeds_stack(speed=1.5), cell=1.0, dz=1.0))
+    changed = 0
+    for prev, cur in zip(graphs, graphs[1:]):
+        free, near = match_junctions(prev, cur), match_junctions(prev, cur, max_jump=2.0)
+        for m, limit in ((free, np.inf), (near, 2.0)):
+            assert sorted(m.matched.values()) == sorted(set(cur.junctions) - set(m.started))
+            assert sorted(m.ended) == sorted(set(prev.junctions) - set(m.matched))
+            for o in m.changed:
+                old, new = prev.junctions[o], cur.junctions[m.matched[o]]
+                assert len(set(old.triple) & set(new.triple)) == 2
+                assert distance(old.pos, new.pos, cur.shape, cur.periodic) <= limit
+        same = {o: n for o, n in free.matched.items() if o not in free.changed}
+        assert same == {o: n for o, n in near.matched.items() if o not in near.changed}, 'max_jump leaves the triple matches alone'
+        assert len(near.changed) <= len(free.changed)
+        changed += len(free.changed)
+    assert changed > 20
+
+
+def test_boundary_with_the_wall_switches():
+    """A grain (3) between two others at the wall (0) leaves the wall: the lost boundary with the wall is a switch
+    to the boundary that opens between its two neighbours. Over a slab (4) the grain keeps three sides; without the
+    slab it is a lens, which is no state of a view."""
+    halves = np.ones((12, 12), int); halves[:, 6:] = 2
+    slab = halves.copy(); slab[6:] = 4
+    for base, view in ((slab, True), (halves, False)):
+        at_wall = base.copy(); at_wall[:8, 4:8] = 3
+        inside = at_wall.copy(); inside[:2] = base[:2]
+        field = Field(ids=np.stack([at_wall, at_wall, inside, inside]), cell=1.0, dz=1.0, periodic=(False, False))
+        traj = track_stack(field, wall_id=0)
+        switches = traj.events_of('switch')
+        assert traj.valid.all() and len(switches) == 1 and switches[0]['k'] == 2
+        assert tuple(switches[0]['pair_old']) == (0, 3) and tuple(switches[0]['pair_new']) == (1, 2)
+        assert check_trajectory(traj, view=view) == []
+
+
+def same_trajectory(a, b):
+    return all(np.array_equal(getattr(a, name), getattr(b, name), equal_nan=getattr(a, name).dtype.kind == 'f')
+               for name in ARRAY_FIELDS)
+
+
+class count_builds:
+    """Counts the build_slice_graph calls of stack_tracking inside a with block."""
+    def __enter__(self):
+        self.n, self.build = 0, stack_tracking.build_slice_graph
+        def counted(*args, **kwargs):
+            self.n += 1
+            return self.build(*args, **kwargs)
+        stack_tracking.build_slice_graph = counted
+        return self
+
+    def __exit__(self, *exc):
+        stack_tracking.build_slice_graph = self.build
+
+
+def test_given_graphs_give_the_same_trajectory():
+    ids, _ = shrinking_stack(layers=6); field = Field(ids=ids, cell=1.0, dz=1.0)
+    graphs = slice_graphs(field)
+    with count_builds() as built:
+        traj = track_stack(field, graphs=graphs)
+        again = slice_graphs(field, known=[None, *graphs[1:]])
+    assert built.n == 1 and all(a is b for a, b in zip(again[1:], graphs[1:]))
+    assert same_trajectory(traj, track_stack(field))
+    assert same_trajectory(traj, track_stack(field, graphs=again))
+
+
+def test_edge_vectors_are_those_of_the_slices():
+    ids = few_grains_stack()
+    n = ids.shape[1]
+    traj = track_stack(Field(ids=ids, cell=1.0, dz=1.0))
+    assert traj.valid.all() and traj.edge_vector.shape == traj.edge_slots.shape
+    for k in range(traj.n_layers):
+        e = traj.edges_of(k)
+        vector = traj.edge_vector[e]
+        assert np.array_equal(vector, [edge.vector for edge in build_slice_graph(ids[k]).edges.values()])
+        a, b = traj.edge_slots[e].T
+        between = traj.pos[k, b] - traj.pos[k, a]
+        assert np.array_equal(image_near(between, vector, traj.shape, traj.periodic), vector)
+        assert np.array_equal(image_near(between + 1.5, vector, traj.shape, traj.periodic), vector + 1.5)
+        nearest = np.stack([wrap_delta(between[:, axis], n, True) for axis in (0, 1)], 1)
+        long = np.abs(vector).max(1) > n / 2
+        assert long.sum() >= 2 and np.array_equal(np.abs(vector - nearest).max(1) == n, long)
+        assert np.array_equal(vector[~long], nearest[~long])
+
+
 def test_save_load_roundtrip(tmp_path=None):
     ids, _ = shrinking_stack(layers=4)
     traj = track_stack(Field(ids=ids, cell=0.5, dz=0.25, z0=2.0, source='synthetic'), smooth=3)
+    traj.name, traj.params = 'run1', {'G': 1.9, 'seed': 7, 'material': 'a.json'}
     path = os.path.join(tmp_path or os.environ.get('TMPDIR', '/tmp'), 'traj_test.npz')
     traj.save(path); back = Trajectory.load(path)
-    for name in ('area', 'triple', 'track', 'edge_slots', 'edge_pair', 'valid'):
+    assert back.name == 'run1' and back.params == traj.params and not os.path.exists(path + '.tmp')
+    assert back.fidelity is None
+    traj.fidelity = np.arange(4 * len(FIDELITY_KEYS), dtype=np.int32).reshape(4, -1)
+    traj.save(path)
+    assert np.array_equal(Trajectory.load(path).fidelity, traj.fidelity) and read_meta(path)['fidelity_keys'] == list(FIDELITY_KEYS)
+    assert read_meta(path)['params'] == traj.params and read_meta(path)['shape'] == list(traj.shape)
+    for name in ('area', 'triple', 'track', 'edge_slots', 'edge_pair', 'edge_vector', 'valid'):
         assert np.array_equal(getattr(traj, name), getattr(back, name)), name
     assert np.allclose(traj.pos, back.pos, equal_nan=True) and np.allclose(traj.pos_smooth, back.pos_smooth, equal_nan=True)
     assert back.events.dtype == traj.events.dtype and len(back.events) == len(traj.events)
     assert back.cell == 0.5 and back.dz == 0.25 and back.z0 == 2.0 and back.smooth_window == 3
     assert np.allclose(back.heights(), 2.0 + 0.25 * np.arange(4))
+    with np.load(path) as data:                                     # saved with one more report column, elsewhere
+        saved = {name: data[name] for name in data.files}
+    meta = json.loads(str(saved['meta']))
+    meta['report_keys'].insert(5, 'split_clusters')
+    saved['report'] = np.insert(saved['report'], 5, 9, axis=1)
+    np.savez(path, **{**saved, 'meta': json.dumps(meta)})
+    assert np.array_equal(Trajectory.load(path).report, traj.report)
     os.remove(path)
 
 
