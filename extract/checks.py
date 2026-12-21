@@ -62,8 +62,8 @@ def at_layer(k):
     return f'layer {k}'
 
 
-def at_slot(k, j):
-    return f'layer {k} slot {j}'
+def at_junction(k, j):
+    return f'layer {k} junction {j}'
 
 
 def apart(a, b, shape, periodic, tol=TOL):
@@ -301,23 +301,23 @@ class Layers:
 
     def __init__(self, graph3d):
         self.graph3d = graph3d
-        K, G, J = self.K, self.G, self.J = len(graph3d.valid), len(graph3d.gids), graph3d.track.shape[1]
-        self.occupied, self.alive = graph3d.occupied(), graph3d.alive()                     # (K, J) slots, (K, G) grains
+        K, G, J = self.K, self.G, self.J = len(graph3d.valid), len(graph3d.gids), graph3d.triple.shape[1]
+        self.present, self.alive = graph3d.present(), graph3d.alive()                       # (K, J) junctions, (K, G) grains
         self.edge_layer = np.repeat(np.arange(K), np.diff(graph3d.edge_offsets))         # (E,) layer of every edge row
-        self.edge_ends = graph3d.edge_slots.clip(0, max(J - 1, 0))                       # (E, 2) edge_slots, safe to index with
+        self.edge_ends = graph3d.edge_junctions.clip(0, max(J - 1, 0))                       # (E, 2) edge_junctions, safe to index with
         self.triple_rows = grain_rows(graph3d.gids, graph3d.triple)                         # (K, J, 3), -1: no grain
         self.pair_rows = grain_rows(graph3d.gids, graph3d.edge_pair)                        # (E, 2), -1: no grain
         a, b = np.where(self.pair_rows >= 0, self.pair_rows, G).T                     # the wall as G
         self.n_pairs = (G + 1) ** 2
         self.pair_code = a * (G + 1) + b                                              # (E,) the two grains as one number
         self.pair_key = self.edge_layer * self.n_pairs + self.pair_code               # (E,) with the layer
-        self.slot_key = self.edge_ends.min(1) * J + self.edge_ends.max(1)             # (E,) the two slots as one number
+        self.ends_key = self.edge_ends.min(1) * J + self.edge_ends.max(1)             # (E,) the two junctions as one number
         self.has_edge = np.zeros((K, G), bool)                                        # (K, G) the grain is in the pair of an edge
         for rows in self.pair_rows.T:
             self.has_edge[self.edge_layer[rows >= 0], rows[rows >= 0]] = True
         self.lone = self.alive & ~self.has_edge                                       # (K, G) grains without junctions
         # the wall: the smallest id in the triples that is no grain; None on a periodic grid or when there is none
-        foreign = np.unique(graph3d.triple[self.occupied[..., None] & (self.triple_rows < 0)])
+        foreign = np.unique(graph3d.triple[self.present[..., None] & (self.triple_rows < 0)])
         self.wall = int(foreign[0]) if len(foreign) and not all(graph3d.periodic) else None
 
     def at_grain(self, k, r):
@@ -334,10 +334,10 @@ class Layers:
 
 def shape_violations(graph3d):
     """What keeps the arrays of a Graph3D from being checked ([] when nothing)."""
-    K, G, J, E = len(graph3d.valid), len(graph3d.gids), np.shape(graph3d.track)[-1], len(graph3d.edge_slots)
+    K, G, J, E = len(graph3d.valid), len(graph3d.gids), np.shape(graph3d.triple)[1], len(graph3d.edge_junctions)
     shapes = dict(report=(K, len(REPORT_KEYS)), theta=(G, 2), area=(K, G), centroid=(K, G, 2), n_sides=(K, G),
-                  pos=(K, J, 2), pos_raw=(K, J, 2), triple=(K, J, 3), track=(K, J), edge_offsets=(K + 1,),
-                  edge_slots=(E, 2), edge_pair=(E, 2), edge_len_path=(E,), edge_vector=(E, 2))
+                  pos=(K, J, 2), pos_raw=(K, J, 2), triple=(K, J, 3), edge_offsets=(K + 1,),
+                  edge_junctions=(E, 2), edge_pair=(E, 2), edge_len_path=(E,), edge_vector=(E, 2))
     wrong = [name for name, shape in shapes.items() if np.shape(getattr(graph3d, name)) != shape]
     if wrong:
         return [f'array shapes: {len(wrong)} (first: {wrong[0]})']
@@ -349,62 +349,50 @@ def shape_violations(graph3d):
     return []
 
 
-def check_slots(layers, found):
-    """Empty slots are empty; occupied slots hold three distinct grains with cells and a position in the layer."""
-    graph3d, occupied, triple = layers.graph3d, layers.occupied, layers.graph3d.triple
+def check_junctions(layers, found):
+    """A junction has three distinct grains with cells and a position in every layer it exists in, nothing in the
+    others, and those layers are consecutive; at most one of its grains changes per layer."""
+    graph3d, present, triple = layers.graph3d, layers.present, layers.graph3d.triple
     blank = (triple == -1).all(-1) & np.isnan(graph3d.pos).all(-1) & np.isnan(graph3d.pos_raw).all(-1)
-    found.add('empty slot with a triple or a position', ~occupied & ~blank, at_slot)
+    found.add('absent junction with grains or a position', ~present & ~blank, at_junction)
     found.add('junction without three distinct sorted grains',
-              occupied & ~((triple[..., 0] >= 0) & (triple[..., 0] < triple[..., 1]) & (triple[..., 1] < triple[..., 2])), at_slot)
+              present & ~((triple[..., 0] >= 0) & (triple[..., 0] < triple[..., 1]) & (triple[..., 1] < triple[..., 2])), at_junction)
     known = (layers.triple_rows >= 0) | (triple == layers.wall if layers.wall is not None else False)
-    found.add('junction of an id that is no grain', (occupied[..., None] & ~known).any(-1), at_slot)
+    found.add('junction of an id that is no grain', (present[..., None] & ~known).any(-1), at_junction)
     dead = ~layers.alive_or_wall(np.arange(layers.K)[:, None, None], layers.triple_rows)      # (K, J, 3)
-    found.add('junction of a grain without cells', occupied & dead.any(-1), at_slot)
+    found.add('junction of a grain without cells', present & dead.any(-1), at_junction)
     found.add('junction position outside the layer',
-              occupied & ~(inside(graph3d.pos, graph3d.shape) & inside(graph3d.pos_raw, graph3d.shape)), at_slot)
+              present & ~(inside(graph3d.pos, graph3d.shape) & inside(graph3d.pos_raw, graph3d.shape)), at_junction)
     found.add('junction position far from its corner',
-              occupied & apart(graph3d.pos, graph3d.pos_raw, graph3d.shape, graph3d.periodic, MAX_SHIFT + TOL), at_slot)
-
-
-def check_tracks(layers, found):
-    """A track id is one junction: one slot, consecutive layers, at most one grain of its triple changed per layer."""
-    graph3d, occupied = layers.graph3d, layers.occupied
-    ordered = np.sort(graph3d.track, 1)
-    found.add('track id twice in a layer', (ordered[:, 1:] == ordered[:, :-1]) & (ordered[:, 1:] >= 0),
-              lambda k, j: f'layer {k} track {ordered[k, j + 1]}')
-    kk, jj = np.nonzero(occupied)
-    track = graph3d.track[kk, jj]
-    order = np.lexsort((kk, track))
-    track, kk, jj = track[order], kk[order], jj[order]
-    found.add('track not in one slot over consecutive layers',
-              (track[1:] == track[:-1]) & ((jj[1:] != jj[:-1]) | (kk[1:] != kk[:-1] + 1)),
-              lambda i: f'track {track[i + 1]}, layer {kk[i + 1]}')
-    carried = occupied[1:] & (graph3d.track[1:] == graph3d.track[:-1])
-    shared = (graph3d.triple[1:, :, :, None] == graph3d.triple[:-1, :, None, :]).sum((-1, -2))
-    found.add('track changes more than one grain in a layer', carried & (shared < 2), lambda k, j: at_slot(k + 1, j))
+              present & apart(graph3d.pos, graph3d.pos_raw, graph3d.shape, graph3d.periodic, MAX_SHIFT + TOL), at_junction)
+    starts = present & ~np.vstack([np.zeros_like(present[:1]), present[:-1]])
+    found.add('junction not in one run of consecutive layers', starts.sum(0) != 1, lambda j: f'junction {j}')
+    shared = (triple[1:, :, :, None] == triple[:-1, :, None, :]).sum((-1, -2))
+    found.add('junction changes more than one grain in a layer', present[1:] & present[:-1] & (shared < 2),
+              lambda k, j: at_junction(k + 1, j))
 
 
 def check_edges(layers, found):
-    """Every edge joins two different occupied slots, by a vector that is the difference of their positions up to
+    """Every edge joins two different junctions present in its layer, by a vector that is the difference of their positions up to
     whole boxes, and separates two grains that meet at both. Returns
     (ok: the edges that do, place (E, end, grain of the pair): where that grain stands in the triple of that end)."""
     graph3d, at, edge_layer = layers.graph3d, layers.at_edge, layers.edge_layer
     ends, pair = layers.edge_ends, graph3d.edge_pair
-    in_range = (ends == graph3d.edge_slots).all(1)                                       # edge_ends is edge_slots where in range
-    found.add('edge slot out of range', ~in_range, at)
-    both_occupied = in_range & layers.occupied[edge_layer[:, None], ends].all(1)
-    found.add('edge at an empty slot', in_range & ~both_occupied, at)
+    in_range = (ends == graph3d.edge_junctions).all(1)                                       # edge_ends is edge_junctions where in range
+    found.add('edge junction out of range', ~in_range, at)
+    both_present = in_range & layers.present[edge_layer[:, None], ends].all(1)
+    found.add('edge at an absent junction', in_range & ~both_present, at)
     found.add('edge from a junction to itself', in_range & (ends[:, 0] == ends[:, 1]), at)
     found.add('edge pair not two sorted grains', ~(pair[:, 0] < pair[:, 1]), at)
     whole = (graph3d.edge_len_path >= 1) & (graph3d.edge_len_path == np.round(graph3d.edge_len_path))
     found.add('edge length not a whole number of cell sides', ~whole, at)
     between = graph3d.pos[edge_layer, ends[:, 1]] - graph3d.pos[edge_layer, ends[:, 0]]
     found.add('edge vector differs from its junctions',
-              both_occupied & differ(graph3d.edge_vector, image_near(between, graph3d.edge_vector, graph3d.shape, graph3d.periodic)).any(1), at)
+              both_present & differ(graph3d.edge_vector, image_near(between, graph3d.edge_vector, graph3d.shape, graph3d.periodic)).any(1), at)
     same = graph3d.triple[edge_layer[:, None], ends][:, :, :, None] == pair[:, None, None, :]     # (E, end, triple member, pair grain)
     meet = same.any(2).all((1, 2))
-    found.add('edge between grains that do not meet at its junctions', both_occupied & ~meet, at)
-    ok = both_occupied & meet & (pair[:, 0] < pair[:, 1]) & (ends[:, 0] != ends[:, 1])
+    found.add('edge between grains that do not meet at its junctions', both_present & ~meet, at)
+    ok = both_present & meet & (pair[:, 0] < pair[:, 1]) & (ends[:, 0] != ends[:, 1])
     return ok, same.argmax(2)
 
 
@@ -414,8 +402,8 @@ def network_counts(layers, ok, place):
 
     flags      name -> (K,) bool: degree (every junction has three edges), pairs (one for every pair of its grains),
                cycles (the edges of every grain are one closed cycle), euler
-    degree     (K, J) edges at every slot
-    per_pair   (K, J, 3) edges at the slot that separate the two grains of its triple other than this one
+    degree     (K, J) edges at every junction
+    per_pair   (K, J, 3) edges at the junction that separate the two grains of its triple other than this one
     pieces     (K, G) connected pieces of the boundary of every grain
     """
     graph3d, K, J, G = layers.graph3d, layers.K, layers.J, layers.G
@@ -430,12 +418,12 @@ def network_counts(layers, ok, place):
     links = sparse.coo_matrix((np.ones(2 * len(ends), bool), (grain_corner[:, 0].ravel(), grain_corner[:, 1].ravel())),
                               shape=(N, N))
     label = graph_components(links, directed=False)[1].reshape(K, J, 3)
-    held = layers.occupied[..., None] & (layers.triple_rows >= 0)
+    held = layers.present[..., None] & (layers.triple_rows >= 0)
     grain = (np.arange(K)[:, None, None] * G + layers.triple_rows)[held]
     pieces = np.bincount(np.unique(grain * N + label[held]) // N, minlength=K * G).reshape(K, G)
-    V, E, F = layers.occupied.sum(1), np.diff(graph3d.edge_offsets), (layers.alive & layers.has_edge).sum(1)
-    flags = dict(degree=((degree == 3) | ~layers.occupied).all(1) & (2 * E == 3 * V),
-                 pairs=(per_pair == layers.occupied[..., None]).all((1, 2)),
+    V, E, F = layers.present.sum(1), np.diff(graph3d.edge_offsets), (layers.alive & layers.has_edge).sum(1)
+    flags = dict(degree=((degree == 3) | ~layers.present).all(1) & (2 * E == 3 * V),
+                 pairs=(per_pair == layers.present[..., None]).all((1, 2)),
                  cycles=(pieces <= 1).all(1),
                  euler=euler_ok(V, E, F, graph3d.periodic))
     return flags, degree, per_pair, pieces
@@ -444,12 +432,12 @@ def network_counts(layers, ok, place):
 def check_network(layers, found, ok, place, supported):
     """The valid layers are trivalent networks of closed polygons, and the invalid ones are not, except, in a
     supported graph, those whose grains are all dead. ok, place: as check_edges returns them."""
-    graph3d, occupied = layers.graph3d, layers.occupied
+    graph3d, present = layers.graph3d, layers.present
     flags, degree, per_pair, pieces = network_counts(layers, ok, place)
     valid = graph3d.valid[:, None]
-    found.add('junction degree not 3', valid & occupied & (degree != 3), at_slot)
+    found.add('junction degree not 3', valid & present & (degree != 3), at_junction)
     found.add('junction without one edge per pair of its grains',
-              valid & occupied & (degree == 3) & (per_pair != 1).any(-1), at_slot)
+              valid & present & (degree == 3) & (per_pair != 1).any(-1), at_junction)
     found.add('grain boundary not one closed cycle', valid & (pieces > 1), layers.at_grain)
     found.add('Euler count', graph3d.valid & ~flags['euler'], at_layer)
     if not supported:
@@ -527,11 +515,11 @@ def check_centroids(layers, found):
 
 def check_report(layers, found):
     """The per-layer counts of the report are those of the arrays."""
-    graph3d, occupied, alive = layers.graph3d, layers.occupied, layers.alive
-    kk, jj = np.nonzero(occupied)
+    graph3d, present, alive = layers.graph3d, layers.present, layers.alive
+    kk, jj = np.nonzero(present)
     # every triple of a layer once, with its first junction and the number of junctions that hold it
     _, first, holders = np.unique(np.column_stack([kk, graph3d.triple[kk, jj]]), axis=0, return_index=True, return_counts=True)
-    counts = dict(junctions=occupied.sum(1), edges=np.diff(graph3d.edge_offsets), grains=alive.sum(1),
+    counts = dict(junctions=present.sum(1), edges=np.diff(graph3d.edge_offsets), grains=alive.sum(1),
                   lenses=(alive & (graph3d.n_sides == 2)).sum(1), enclosed=layers.lone.sum(1),
                   duplicate_triples=np.bincount(kk[first[holders > 1]], minlength=layers.K))
     for key, count in counts.items():
@@ -539,9 +527,9 @@ def check_report(layers, found):
 
 
 def event_rows(events):
-    """Events as tuples (kind, k, grain, pair_old, pair_new, slots, n) of plain values."""
+    """Events as tuples (kind, k, grain, pair_old, pair_new, junctions, n) of plain values."""
     return [(str(e['kind']), int(e['k']), int(e['grain']), *e['pair_old'].tolist(), *e['pair_new'].tolist(),
-             *e['slots'].tolist(), int(e['n'])) for e in events]
+             *e['junctions'].tolist(), int(e['n'])) for e in events]
 
 
 def implied_grain_events(layers):
@@ -564,7 +552,7 @@ def implied_switches(layers):
     after = (edge_layer + 1).clip(max=K - 1)
     still = lambda side: layers.alive_or_wall(after, layers.pair_rows[:, side])
     lost = (edge_layer < K - 1) & ~np.isin(layers.pair_key + layers.n_pairs, layers.pair_key) & still(0) & still(1)
-    joining = edge_layer * J ** 2 + layers.slot_key                                   # (layer, the two slots) of every edge
+    joining = edge_layer * J ** 2 + layers.ends_key                                   # (layer, its two junctions) of every edge
     order = np.argsort(joining, kind='stable')
     joining = joining[order]
     rows = []
@@ -587,7 +575,7 @@ def check_events(layers, found):
     implied = Counter(implied_grain_events(layers) + implied_switches(layers))
     for name, extra in (('missing', implied - stored), ('unfounded', stored - implied)):
         for kind, k, grain, *_, p, q, _ in sorted(extra.elements()):
-            place = f'slots {p}, {q}' if kind == 'switch' else f'grain {grain}'
+            place = f'junctions {p}, {q}' if kind == 'switch' else f'grain {grain}'
             found.add(f'{kind} event {name}', True, f'layer {k} {place}')
 
 
@@ -603,10 +591,8 @@ def check_supported(layers, found):
 def check_graph3d(graph3d, supported=True):
     """Violations among the arrays of a Graph3D, each group in its check_<group>.
 
-    slots       empty slots hold nothing; a junction has three distinct grains with cells in its layer, positions in
-                the layer and the refined one within MAX_SHIFT of the raw one
-    tracks      a track id is unique in a layer, keeps one slot over consecutive layers and changes at most one grain
-                of its triple per layer
+    junctions   three distinct grains with cells in the layer, a position in the layer, the refined one within
+                MAX_SHIFT of the raw one; consecutive layers, at most one grain changed per layer; nothing elsewhere
     edges       an edge joins two different junctions of its layer and separates two grains that meet at both; its
                 vector is the difference of their positions up to whole boxes
     network     in valid layers: three edges per junction, one for every pair of its grains; the edges of every grain
@@ -625,8 +611,7 @@ def check_graph3d(graph3d, supported=True):
     if wrong:
         return wrong
     found, layers = Found(), Layers(graph3d)
-    check_slots(layers, found)
-    check_tracks(layers, found)
+    check_junctions(layers, found)
     ok, place = check_edges(layers, found)
     check_network(layers, found, ok, place, supported)
     check_grains(layers, found)
@@ -704,17 +689,17 @@ def edge_lengths(layers, k, positions):
 
 def expected_edges(layers, k, n, stays, positions):
     """The edges of layer k with the labels of layer n, one direction, by the rules of samples.py:
-    (slots (E, 2), length, event, length change, mask)."""
+    (junctions (E, 2), length, event, length change, mask)."""
     graph3d = layers.graph3d
     here, later = graph3d.edges_of(k), graph3d.edges_of(n)
-    slots = layers.edge_ends[here]
-    ends_k, ends_n = layers.slot_key[here], layers.slot_key[later]                    # the two slots of every edge as one number
+    junctions = layers.edge_ends[here]
+    ends_k, ends_n = layers.ends_key[here], layers.ends_key[later]                    # the two junctions of every edge as one number
     edge_k = ends_k * layers.n_pairs + layers.pair_code[here]                         # and with its two grains
     edge_n = ends_n * layers.n_pairs + layers.pair_code[later]
-    kept = stays[slots].all(1) & np.isin(ends_k, ends_n)
+    kept = stays[junctions].all(1) & np.isin(ends_k, ends_n)
     both_alive = layers.alive_or_wall(n, layers.pair_rows[here, 0]) & layers.alive_or_wall(n, layers.pair_rows[here, 1])
     switched = kept & ~np.isin(edge_k, edge_n) & both_alive
-    # the length at n: of the edge joining the two slots between the same grains, else of the shortest joining them
+    # the length at n: of the edge joining the two junctions between the same grains, else of the shortest joining them
     shortest, of_grains = {}, {}
     lengths_n = edge_lengths(layers, n, positions).tolist()
     for length, ends, edge in sorted(zip(lengths_n, ends_n.tolist(), edge_n.tolist()), reverse=True):
@@ -723,7 +708,7 @@ def expected_edges(layers, k, n, stays, positions):
     length_n = np.array([of_grains.get(edge, shortest.get(ends, 0.0)) for ends, edge in zip(ends_k.tolist(), edge_k.tolist())])
     change = np.where(kept, np.where(switched, -length_n, length_n) - length, 0.0)
     event = np.where(kept, switched.astype(int), NO_EDGE)
-    return slots, length, event, change, kept.astype(int)
+    return junctions, length, event, change, kept.astype(int)
 
 
 def check_sample(layers, found, s, at, positions, z_range_um):
@@ -741,7 +726,7 @@ def check_sample(layers, found, s, at, positions, z_range_um):
     grain_scale, joint_scale = s.targets_scaling['grain'], s.targets_scaling['joint']
     col = lambda name: grain_f[:, grain_names.index(name)]         # grain columns by name; joint columns as in run_features
     of_grain = lambda r: f'{at} grain {graph3d.gids[r]}'
-    of_slot = lambda j: f'{at} slot {j}'
+    of_junction = lambda j: f'{at} junction {j}'
 
     # layers
     if n >= layers.K:
@@ -775,27 +760,27 @@ def check_sample(layers, found, s, at, positions, z_range_um):
     found.add('grain mask differs from the 3D graph', np.asarray(mask['grain'])[:, 0] != live, of_grain)
 
     # junctions
-    occupied, track, here = layers.occupied, graph3d.track, layers.occupied[k]
+    present, here = layers.present, layers.present[k]
     found.add('junction position differs from the 3D graph',
-              differ(joint_f[:, :2], np.where(here[:, None], positions[k], 0)).any(1), of_slot)
+              differ(joint_f[:, :2], np.where(here[:, None], positions[k], 0)).any(1), of_junction)
     history = np.zeros((J, 2))
     if p >= 0:
-        was = here & occupied[p] & (track[k] == track[p])
+        was = here & present[p]
         history[was] = joint_scale * unit_delta(positions[k, was], positions[p, was], graph3d.periodic)
-    found.add('junction history differs from the 3D graph', differ(joint_f[:, -2:], history).any(1), of_slot)
-    stays = here & occupied[n] & (track[k] == track[n])
+    found.add('junction history differs from the 3D graph', differ(joint_f[:, -2:], history).any(1), of_junction)
+    stays = here & present[n]
     move = np.zeros((J, 2))
     move[stays] = joint_scale * unit_delta(positions[n, stays], positions[k, stays], graph3d.periodic)
     move[here & ~stays] = -joint_scale * positions[k, here & ~stays]                  # gone at n: as samples.junction_targets
-    found.add('junction target differs from the 3D graph', differ(target['joint'], move).any(1), of_slot)
+    found.add('junction target differs from the 3D graph', differ(target['joint'], move).any(1), of_junction)
     found.add('junction mask differs from the 3D graph',
-              np.asarray(mask['joint'])[:, 0] != (stays & (graph3d.triple[k] == graph3d.triple[n]).all(1)), of_slot)
+              np.asarray(mask['joint'])[:, 0] != (stays & (graph3d.triple[k] == graph3d.triple[n]).all(1)), of_junction)
 
     # edges: between junctions, both directions
-    slots, length, event, change, kept = expected_edges(layers, k, n, stays, positions)
+    ends, length, event, change, kept = expected_edges(layers, k, n, stays, positions)
     both = lambda x: np.concatenate([x, x])
-    of_edge = lambda i: f'{at} edge {i % max(len(slots), 1)}'
-    found.add('edges differ from the 3D graph', (index[CONNECT] != np.hstack([slots.T, slots.T[::-1]])).any(0), of_edge)
+    of_edge = lambda i: f'{at} edge {i % max(len(ends), 1)}'
+    found.add('edges differ from the 3D graph', (index[CONNECT] != np.hstack([ends.T, ends.T[::-1]])).any(0), of_edge)
     found.add('edge length differs from the 3D graph', differ(weight[CONNECT][:, 0], both(length)), of_edge)
     found.add('edge event differs from the 3D graph', np.asarray(target['edge_event']) != both(event), of_edge)
     edge_target = 0.5 * joint_scale * change                                          # scaled as samples.edge_labels
@@ -812,7 +797,7 @@ def check_sample(layers, found, s, at, positions, z_range_um):
         found.add('push edges are not the three grains of every junction', True, at)
     else:
         dist = np.hypot(*unit_delta(positions[k, push[1]], centroid[k, push[0]], graph3d.periodic).T)
-        found.add('push weight differs from the 3D graph', differ(weight[PUSH][:, 0], dist), lambda i: of_slot(push[1, i]))
+        found.add('push weight differs from the 3D graph', differ(weight[PUSH][:, 0], dist), lambda i: of_junction(push[1, i]))
     found.add('pull edges are not the push edges reversed', index[PULL].shape != index[PUSH].shape
               or (index[PULL] != index[PUSH][::-1]).any() or differ(weight[PULL], weight[PUSH]).any(), at)
     vertex2joint = {int(j): tuple(int(r) + 1 for r in layers.triple_rows[k, j]) for j in junctions}     # sample grain ids: row + 1

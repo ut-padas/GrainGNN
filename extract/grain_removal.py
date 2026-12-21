@@ -189,4 +189,4 @@ def summary(exaca_graph, removal):
             f'at a gap {kinds["gap"]}, where they come in {kinds["came_in"]}; '
             f'without cells {kinds["no_cells"]}, never dead {kinds["never"]}; '
             f'painted cells {int(removal.painted.sum())} (max {int(removal.painted.max())} in one layer)\n'
-            f'3D graph {len(graph3d.gids)} grains, {graph3d.n_slots} slots, valid {int(graph3d.valid.sum())}/{K}, events {events}')
+            f'3D graph {len(graph3d.gids)} grains, {graph3d.n_junctions} junctions, valid {int(graph3d.valid.sum())}/{K}, events {events}')

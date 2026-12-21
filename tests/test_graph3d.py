@@ -26,33 +26,33 @@ def seeds(n=120, ngrains=30, seed=5):
 
 
 def check_against_layers(graph3d, ids):
-    """The tracker must reproduce every layer: same triples alive in each layer, same edge count."""
+    """The 3D graph must reproduce every layer: same triples, same edge count."""
     for k in range(graph3d.n_layers):
         G = build_graph2d(ids[k])
         want = sorted(tuple(j.triple) for j in G.junctions.values())
-        have = sorted(tuple(t) for t in graph3d.triple[k][graph3d.track[k] >= 0])
+        have = sorted(tuple(t) for t in graph3d.triple[k][graph3d.present()[k]])
         assert want == have, k
         assert graph3d.edge_offsets[k + 1] - graph3d.edge_offsets[k] == len(G.edges)
-        assert np.isfinite(graph3d.pos[k][graph3d.track[k] >= 0]).all()
+        assert np.isfinite(graph3d.pos[k][graph3d.present()[k]]).all()
         assert (graph3d.area[k] > 0).sum() == len(G.grains)
 
 
-def test_static_stack_has_constant_tracks_and_no_events():
+def test_static_grid_keeps_its_junctions_and_has_no_events():
     S = voronoi_image(seeds()); ids = np.stack([S] * 4)
     graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
     check_against_layers(graph3d, ids)
     assert len(graph3d.events) == 0
-    assert graph3d.n_slots == 2 * len(np.unique(S))
-    assert (graph3d.track == graph3d.track[0]).all() and (graph3d.triple == graph3d.triple[0]).all()
+    assert graph3d.n_junctions == 2 * len(np.unique(S))
+    assert (graph3d.triple == graph3d.triple[0]).all()
     assert np.allclose(graph3d.pos, graph3d.pos[0])
 
 
-def test_drifting_stack_tracks_every_junction():
+def test_drifting_grid_keeps_every_junction():
     S = voronoi_image(seeds()); n = S.shape[0]
     ids = np.stack([np.roll(np.roll(S, k, 0), 2 * k, 1) for k in range(6)])      # each layer moves by (2, 1) cells
     graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
     check_against_layers(graph3d, ids)
-    assert len(graph3d.events) == 0 and (graph3d.track >= 0).all()
+    assert len(graph3d.events) == 0 and graph3d.present().all()
     step = np.diff(graph3d.pos, axis=0)
     assert np.allclose(wrap_delta(step[..., 0], n, True), 2) and np.allclose(wrap_delta(step[..., 1], n, True), 1)
 
@@ -72,7 +72,7 @@ def shrinking_grid(layers=8):
     return np.stack(layers_ids), g
 
 
-def test_shrinking_grain_is_eliminated_and_slots_are_reused():
+def test_shrinking_grain_is_eliminated_and_its_junctions_end():
     ids, g = shrinking_grid()
     graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
     check_against_layers(graph3d, ids)
@@ -86,15 +86,15 @@ def test_shrinking_grain_is_eliminated_and_slots_are_reused():
     assert (graph3d.area[:, list(graph3d.gids).index(g)] > 0).tolist() == [True] * (graph3d.n_layers - 1) + [False]
     assert len(graph3d.events_of('appear')) == 0
     for k in range(graph3d.n_layers):                           # torus: junctions = 2 * polygons (enclosed grains are none)
-        assert (graph3d.track[k] >= 0).sum() == 2 * (graph3d.n_sides[k] >= 2).sum()
-    assert graph3d.n_slots == (graph3d.track[0] >= 0).sum(), 'no slot was opened beyond the first layer'
+        assert (graph3d.present()[k]).sum() == 2 * (graph3d.n_sides[k] >= 2).sum()
+    assert graph3d.n_junctions == graph3d.present()[0].sum(), 'no junction starts above the first layer'
     for ev in graph3d.events_of('switch'):                                          # every switch names real pairs
         k = ev['k']
         pairs_after = {tuple(p) for p in graph3d.edge_pair[graph3d.edges_of(k)]}
         pairs_before = {tuple(p) for p in graph3d.edge_pair[graph3d.edges_of(k - 1)]}
         assert tuple(ev['pair_old']) in pairs_before and tuple(ev['pair_old']) not in pairs_after
         assert ev['pair_new'][0] < 0 or tuple(ev['pair_new']) in pairs_after
-        assert (graph3d.track[k - 1, ev['slots']] >= 0).all(), 'the slots name the junctions at the ends of the lost boundary'
+        assert graph3d.present()[k - 1, ev['junctions']].all(), 'the junctions at the ends of the lost edge'
 
 
 def moving_seeds_grid(speed, layers=10, ngrains=24, seed=11, n=120):
@@ -123,16 +123,16 @@ def test_moving_seeds_switches_match_lost_boundaries():
     assert len(graph3d.events_of('eliminate')) == 0 and len(graph3d.events_of('appear')) == 0
     switches = graph3d.events_of('switch')
     assert lost_pairs(graph3d) > 0 and len(switches) == lost_pairs(graph3d)
-    assert (graph3d.track >= 0).all(), 'every junction is carried through the switches'
+    assert graph3d.present().all(), 'every junction is carried through the switches'
     resolved = switches[switches['pair_new'][:, 0] >= 0]
     assert len(resolved) >= len(switches) // 2, 'most switches are clean: one boundary closes, one opens'
-    for ev in resolved:                                      # the two slots trade one grain each and share the new pair
-        k, (p, q) = ev['k'], ev['slots']
+    for ev in resolved:                                      # the two junctions trade one grain each and share the new pair
+        k, (p, q) = ev['k'], ev['junctions']
         four = set(graph3d.triple[k - 1, p]) | set(graph3d.triple[k - 1, q])
         assert set(ev['pair_new']) == four - set(ev['pair_old'])
-        for slot in (p, q):
-            assert len(set(graph3d.triple[k - 1, slot]) & set(graph3d.triple[k, slot])) == 2
-            assert set(ev['pair_new']) <= set(graph3d.triple[k, slot])
+        for j in (p, q):
+            assert len(set(graph3d.triple[k - 1, j]) & set(graph3d.triple[k, j])) == 2
+            assert set(ev['pair_new']) <= set(graph3d.triple[k, j])
 
 
 def test_fast_seeds_overlapping_switches_keep_identities():
@@ -141,7 +141,7 @@ def test_fast_seeds_overlapping_switches_keep_identities():
     check_against_layers(graph3d, ids)
     switches = graph3d.events_of('switch')
     assert len(switches) == lost_pairs(graph3d)
-    assert (graph3d.track >= 0).all()
+    assert graph3d.present().all()
     assert (switches['pair_new'] < 0).any(), 'fast seeds: some switches overlap within one layer step'
 
 
@@ -215,12 +215,12 @@ def test_edge_vectors_are_those_of_the_slices():
     ids = few_grains_grid()
     n = ids.shape[1]
     graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
-    assert graph3d.valid.all() and graph3d.edge_vector.shape == graph3d.edge_slots.shape
+    assert graph3d.valid.all() and graph3d.edge_vector.shape == graph3d.edge_junctions.shape
     for k in range(graph3d.n_layers):
         e = graph3d.edges_of(k)
         vector = graph3d.edge_vector[e]
         assert np.array_equal(vector, [edge.vector for edge in build_graph2d(ids[k]).edges.values()])
-        a, b = graph3d.edge_slots[e].T
+        a, b = graph3d.edge_junctions[e].T
         between = graph3d.pos[k, b] - graph3d.pos[k, a]
         assert np.array_equal(image_near(between, vector, graph3d.shape, graph3d.periodic), vector)
         assert np.array_equal(image_near(between + 1.5, vector, graph3d.shape, graph3d.periodic), vector + 1.5)
@@ -242,7 +242,7 @@ def test_save_load_roundtrip(tmp_path=None):
     graph3d.save(path)
     assert np.array_equal(Graph3D.load(path).fidelity, graph3d.fidelity) and read_meta(path)['fidelity_keys'] == list(FIDELITY_KEYS)
     assert read_meta(path)['params'] == graph3d.params and read_meta(path)['shape'] == list(graph3d.shape)
-    for name in ('area', 'triple', 'track', 'edge_slots', 'edge_pair', 'edge_vector', 'valid'):
+    for name in ('area', 'triple', 'edge_junctions', 'edge_pair', 'edge_vector', 'valid'):
         assert np.array_equal(getattr(graph3d, name), getattr(back, name)), name
     assert np.allclose(graph3d.pos, back.pos, equal_nan=True)
     assert back.events.dtype == graph3d.events.dtype and len(back.events) == len(graph3d.events)

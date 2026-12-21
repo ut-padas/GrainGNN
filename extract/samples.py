@@ -12,8 +12,7 @@ graph_datastruct.GrainHeterograph so that train.py and data_loader.py read it un
                                   was eliminated (the grain event covers that)
                             -100  none, or one of the two junctions is gone (NO_EDGE)
              edge         change of the straight edge length (x2.5); the new length counts negative through a switch
-  masks      grain: has cells at k.  joint: the slot holds the same junction with the same triple at k and
-             k + span.  edge: edge_event >= 0.
+  masks      grain: has cells at k.  joint: exists at k and k + span with the same triple.  edge: edge_event >= 0.
   edges      grain -> joint (push) and joint -> grain (pull) for the three grains of every junction, weighted by
              the junction-to-centroid distance; joint -> joint (connect) in both directions, weighted by the
              straight length.
@@ -93,7 +92,7 @@ class Prepared:
     pos: np.ndarray            # (K, J, 2)
     centroid: np.ndarray       # (K, G, 2)
     area: np.ndarray           # (K, G)
-    occupied: np.ndarray       # (K, J) bool
+    present: np.ndarray        # (K, J) bool
     alive: np.ndarray          # (K, G) bool
     orient: np.ndarray         # (G, 4) cosx, sinx, cosz, sinz; zeros where the orientation is unknown
     z: np.ndarray              # (K,) height above layer 0 as a fraction of z_range_um
@@ -109,13 +108,7 @@ def prepare(graph3d, z_range_um):
     z = np.arange(graph3d.n_layers) * graph3d.dz / z_range_um
     row_of = {int(g): r for r, g in enumerate(graph3d.gids.tolist())}
     return Prepared(graph3d=graph3d, pos=graph3d.pos / size, centroid=graph3d.centroid / size, area=graph3d.area / float(H * W),
-                    occupied=graph3d.occupied(), alive=graph3d.alive(), orient=orient, z=z, row_of=row_of)
-
-
-def same_junction(prep, k, other):
-    """(J,) bool: the slot holds the same junction in layers k and other."""
-    track = prep.graph3d.track
-    return prep.occupied[k] & prep.occupied[other] & (track[k] == track[other])
+                    present=graph3d.present(), alive=graph3d.alive(), orient=orient, z=z, row_of=row_of)
 
 
 def grain_state(prep, k, k_prev, span_feature):
@@ -135,26 +128,26 @@ def grain_state(prep, k, k_prev, span_feature):
 def junction_state(prep, k, k_prev, values, span_feature):
     """(J, 6 + len(values)) junction features of layer k: position, z, the run-parameter features `values`, span
     and the displacement over the previous span for a junction that was already there at k_prev."""
-    occupied, n_params = prep.occupied[k], len(values)
+    present, n_params = prep.present[k], len(values)
     joint = np.zeros((prep.pos.shape[1], 4 + n_params + len(HISTORY['joint'])))
-    joint[occupied, 0:2] = prep.pos[k, occupied]               # x, y
-    joint[:, 2] = prep.z[k]                                    # z, the run parameters and span on every row, occupied or not
+    joint[present, 0:2] = prep.pos[k, present]               # x, y
+    joint[:, 2] = prep.z[k]                                    # z, the run parameters and span on every row, present or not
     joint[:, 3:3 + n_params] = values
     joint[:, 3 + n_params] = span_feature
     if k_prev is not None:
-        same = same_junction(prep, k, k_prev)
+        same = prep.present[k] & prep.present[k_prev]
         joint[same, -2:] = SCALING['joint'] * unit_delta(prep.pos[k, same], prep.pos[k_prev, same], prep.graph3d.periodic)   # dx, dy
     return joint
 
 
 def junction_targets(prep, k, k_next):
-    """Displacement targets (J, 2), the junction mask (J,), and `stays`: the slots holding the same junction at k
-    and k_next. A junction gone at k_next gets the legacy signature -5 * (x, y), a zero next row."""
+    """Displacement targets (J, 2), the junction mask (J,), and `stays`: the junctions present at both k and
+    k_next. A junction gone at k_next gets the legacy signature -5 * (x, y), a zero next row."""
     triple = prep.graph3d.triple
-    stays = same_junction(prep, k, k_next)
+    stays = prep.present[k] & prep.present[k_next]
     target = np.zeros((prep.pos.shape[1], 2))
     target[stays] = SCALING['joint'] * unit_delta(prep.pos[k_next, stays], prep.pos[k, stays], prep.graph3d.periodic)
-    gone = prep.occupied[k] & ~stays
+    gone = prep.present[k] & ~stays
     target[gone] = -SCALING['joint'] * prep.pos[k, gone]
     mask = stays & np.all(triple[k] == triple[k_next], axis=1)
     return target, mask, stays
@@ -164,18 +157,18 @@ def edge_lengths(prep, k):
     """Straight length of every edge of layer k in the unit square, along its vector."""
     graph3d = prep.graph3d
     rows = graph3d.edges_of(k)
-    a, b = graph3d.edge_slots[rows].T
+    a, b = graph3d.edge_junctions[rows].T
     H, W = graph3d.shape
     vector = image_near(prep.pos[k, b] - prep.pos[k, a], graph3d.edge_vector[rows] / (W, H), (1, 1), graph3d.periodic)
     return np.hypot(vector[:, 0], vector[:, 1])
 
 
 def edges_joining(prep, k):
-    """{the two slots of an edge of layer k: {its grain pair: its length}}: what joins two junctions in layer k."""
+    """{the two junctions of an edge of layer k: {its grain pair: its length}}: what joins two junctions in layer k."""
     graph3d = prep.graph3d
     rows = graph3d.edges_of(k)
     joined = {}
-    for ends, pair, length in zip(graph3d.edge_slots[rows].tolist(), graph3d.edge_pair[rows].tolist(), edge_lengths(prep, k).tolist()):
+    for ends, pair, length in zip(graph3d.edge_junctions[rows].tolist(), graph3d.edge_pair[rows].tolist(), edge_lengths(prep, k).tolist()):
         joined.setdefault(frozenset(ends), {})[tuple(pair)] = length
     return joined
 
@@ -186,13 +179,13 @@ def edge_labels(prep, k, k_next, stays):
     edge joining the two junctions there: the one between the same grains, else the shortest."""
     graph3d = prep.graph3d
     rows = graph3d.edges_of(k)
-    slots, pairs = graph3d.edge_slots[rows], graph3d.edge_pair[rows]
+    ends_of, pairs = graph3d.edge_junctions[rows], graph3d.edge_pair[rows]
     joined = edges_joining(prep, k_next)
     still_there = lambda grain: prep.alive[k_next, prep.row_of[grain]]
-    E = len(slots)
+    E = len(ends_of)
     event, target, mask = np.full(E, NO_EDGE, int), np.zeros(E), np.zeros(E, int)
     length = edge_lengths(prep, k)
-    for i, (ends, pair) in enumerate(zip(slots.tolist(), pairs.tolist())):
+    for i, (ends, pair) in enumerate(zip(ends_of.tolist(), pairs.tolist())):
         later = joined.get(frozenset(ends))                    # the edges joining the two junctions at k_next
         if later is None or not (stays[ends[0]] and stays[ends[1]]):
             continue
@@ -202,19 +195,19 @@ def edge_labels(prep, k, k_next, stays):
         event[i], mask[i] = int(switched), 1
         target[i] = EDGE_SCALING * ((-length_next if switched else length_next) - length[i])
     both = lambda x: np.concatenate([x, x])
-    first, second = slots.T
+    first, second = ends_of.T
     index = np.vstack([np.concatenate([first, second]), np.concatenate([second, first])]).astype(np.int64)
     return index, both(length)[:, None], both(event), both(target), both(mask)
 
 
 def grain_junction_edges(prep, k):
-    """Push edges, grain row -> slot, for the three grains of every junction of layer k, weighted by the
+    """Push edges, grain row -> junction, for the three grains of every junction of layer k, weighted by the
     junction-to-centroid distance. The pull edges are the same rows reversed."""
-    slots = np.flatnonzero(prep.occupied[k])
-    grain_rows = np.array([prep.row_of[int(g)] for j in slots for g in prep.graph3d.triple[k, j]], int)
-    joint_rows = np.repeat(slots, 3)
-    distance = np.hypot(*unit_delta(prep.pos[k, joint_rows], prep.centroid[k, grain_rows], prep.graph3d.periodic).T)
-    return np.vstack([grain_rows, joint_rows]).astype(np.int64), distance[:, None]
+    junctions = np.flatnonzero(prep.present[k])
+    grain_rows = np.array([prep.row_of[int(g)] for j in junctions for g in prep.graph3d.triple[k, j]], int)
+    junction_rows = np.repeat(junctions, 3)
+    distance = np.hypot(*unit_delta(prep.pos[k, junction_rows], prep.centroid[k, grain_rows], prep.graph3d.periodic).T)
+    return np.vstack([grain_rows, junction_rows]).astype(np.int64), distance[:, None]
 
 
 def layer_sample(prep, k, k_prev, span, names, values, span_feature):
@@ -233,7 +226,7 @@ def layer_sample(prep, k, k_prev, span, names, values, span_feature):
     s.mask = {'grain': live.astype(int)[:, None], 'joint': joint_mask.astype(int)[:, None], 'edge': edge_mask}
     s.edge_index_dicts = {PUSH: push, PULL: push[::-1].copy(), CONNECT: connect}
     s.edge_weight_dicts = {PUSH: push_weight, PULL: push_weight, CONNECT: connect_weight}
-    s.vertex2joint = {int(j): tuple(prep.row_of[int(g)] + 1 for g in graph3d.triple[k, j]) for j in np.flatnonzero(prep.occupied[k])}
+    s.vertex2joint = {int(j): tuple(prep.row_of[int(g)] + 1 for g in graph3d.triple[k, j]) for j in np.flatnonzero(prep.present[k])}
     s.edges = connect.T.tolist()
     s.gids = graph3d.gids.copy()
     return s
@@ -294,7 +287,7 @@ def summary(samples, graph3d=None):
     if not samples:
         return 'no samples'
     joint_mask = np.concatenate([s.mask['joint'][:, 0] for s in samples]).astype(bool)
-    n_present = sum(len(s.vertex2joint) for s in samples)                          # occupied slots
+    n_present = sum(len(s.vertex2joint) for s in samples)                          # junctions present
     edge_event = np.concatenate([s.target_dicts['edge_event'] for s in samples])
     n_eliminated = int(np.concatenate([s.target_dicts['grain_event'] for s in samples]).sum())
     n_edges = lambda chosen: int(chosen.sum()) // 2                                # every edge is listed in both directions

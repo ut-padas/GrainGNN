@@ -37,10 +37,10 @@ def closed_walks(follows):
     return np.array(walk, dtype=int), np.array(start, dtype=int)
 
 
-def side_walks(ends, rows, n_slots):
+def side_walks(ends, rows, n_junctions):
     """Chain the sides of the edges of one layer around its grains.
 
-    ends   (E, 2) junction slots of every edge
+    ends   (E, 2) junctions of every edge
     rows   (E, 2) grain rows on its two sides, -1 for a side that is not drawn
     A side is an edge seen from one of its grains. A grain has two sides at each of its junctions, so its sides
     chain into closed walks, its boundary cycles. Returns, for the sides of every closed walk in walk order: the
@@ -48,7 +48,7 @@ def side_walks(ends, rows, n_slots):
     """
     t = np.arange(4 * len(ends))                               # side end t = 4 edge + 2 side + end
     edge, side, end = t >> 2, (t >> 1) & 1, t & 1
-    key = rows[edge, side] * n_slots + ends[edge, end]         # the grain and the junction of every side end
+    key = rows[edge, side] * n_junctions + ends[edge, end]         # the grain and the junction of every side end
     order = t[rows[edge, side] >= 0]
     order = order[np.argsort(key[order], kind='stable')]
     same = key[order[1:]] == key[order[:-1]]
@@ -70,24 +70,24 @@ def span_sum(shape, row, first, stop, value):
 def layer_cycles(graph3d, k):
     """The closed boundary cycles of layer k, for draw_layer: (a, b, edge, grain, cycle, boxes).
 
-    a, b    (E, 2) the ends of every edge: a at its lower slot, b where its vector leads from there
+    a, b    (E, 2) the ends of every edge: a at its lower junction, b where its vector leads from there
     edge, grain, cycle   of every side of a closed cycle, in walk order: its edge, its grain row, its cycle
     boxes   (sides, 2) whole boxes from the first junction of the cycle to end a of the side's edge
     """
     size, periodic = np.array(graph3d.shape[::-1]), np.array(graph3d.periodic, bool)
     xy = np.round(graph3d.pos[k] * LATTICE) / LATTICE
     e = graph3d.edges_of(k)
-    ends, pair, vector = graph3d.edge_slots[e], graph3d.edge_pair[e], graph3d.edge_vector[e]
+    ends, pair, vector = graph3d.edge_junctions[e], graph3d.edge_pair[e], graph3d.edge_vector[e]
     known = np.isfinite(xy[ends]).all(axis=(1, 2))
     ends, pair, vector = ends[known], pair[known], vector[known]
     side_grain = np.searchsorted(graph3d.gids, pair).clip(max=len(graph3d.gids) - 1)         # (E, 2) grain row on either side
     side_grain[graph3d.gids[side_grain] != pair] = -1                             # the wall is not a grain
-    vector = np.where(ends[:, :1] > ends[:, 1:], -vector, vector)              # from the lower slot, for both sides alike
+    vector = np.where(ends[:, :1] > ends[:, 1:], -vector, vector)              # from the lower junction, for both sides alike
     ends = np.sort(ends, axis=1)
     a, chord = xy[ends[:, 0]], xy[ends[:, 1]] - xy[ends[:, 0]]
     wraps = whole_boxes(vector - chord, graph3d.shape, periodic).astype(int)      # whole boxes to the second end along the edge
     b = a + chord + wraps * size
-    edge, grain, backwards, start = side_walks(ends, side_grain, graph3d.n_slots)
+    edge, grain, backwards, start = side_walks(ends, side_grain, graph3d.n_junctions)
     cycle = np.repeat(np.arange(len(start)), np.diff(np.r_[start, len(edge)]))
     step = wraps[edge] * (1 - 2 * backwards)[:, None]                          # whole boxes crossed along every side, as walked
     before = np.cumsum(step, axis=0) - step                                    # and before it, over all cycles

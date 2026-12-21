@@ -26,10 +26,10 @@ def polygons(graph3d, k):
     taken along the edge from the one before."""
     pos = graph3d.pos[k]
     e = graph3d.edges_of(k)
-    slots = graph3d.edge_slots[e]
-    vector = image_near(pos[slots[:, 1]] - pos[slots[:, 0]], graph3d.edge_vector[e], graph3d.shape, graph3d.periodic)
+    ends = graph3d.edge_junctions[e]
+    vector = image_near(pos[ends[:, 1]] - pos[ends[:, 0]], graph3d.edge_vector[e], graph3d.shape, graph3d.periodic)
     at = defaultdict(list)                                           # (grain, junction) -> (junction joined, the way there)
-    for (u, v), pair, step in zip(slots.tolist(), graph3d.edge_pair[e].tolist(), vector):
+    for (u, v), pair, step in zip(ends.tolist(), graph3d.edge_pair[e].tolist(), vector):
         for g in pair:
             at[g, u].append((v, step))
             at[g, v].append((u, -step))
@@ -209,7 +209,7 @@ def test_broken_cycle_is_left_undrawn():
     graph3d = static(S)
     whole = draw_layer(graph3d, 0)
     a, b = graph3d.edge_pair[0]
-    for name in ('edge_slots', 'edge_pair', 'edge_len_path', 'edge_vector'):
+    for name in ('edge_junctions', 'edge_pair', 'edge_len_path', 'edge_vector'):
         setattr(graph3d, name, getattr(graph3d, name)[1:])
     graph3d.edge_offsets = np.r_[0, graph3d.edge_offsets[1:] - 1]
     drawn = draw_layer(graph3d, 0)

@@ -135,18 +135,24 @@ def caught(check, fresh, cases):
             assert has(found, kind), (kind, found)
 
 
-def occupied(t, k=K0, n=0):
-    return int(np.flatnonzero(t.track[k] >= 0)[n])
+def junction(t, k=K0):
+    return int(np.flatnonzero(t.present()[k])[0])
 
 
 def lasting(t, k=K0):
-    """A slot that holds one junction with one triple from layer k - 1 to k + 1."""
-    same = (t.track[k - 1] == t.track[k]) & (t.track[k] == t.track[k + 1]) & (t.triple[k - 1] == t.triple[k + 1]).all(1)
-    return int(np.flatnonzero(same & (t.track[k] >= 0))[0])
+    """A junction with one triple from layer k - 1 to k + 1."""
+    same = (t.triple[k - 1] == t.triple[k]).all(1) & (t.triple[k] == t.triple[k + 1]).all(1)
+    return int(np.flatnonzero(same & t.present()[k])[0])
 
 
-def empty(t):
-    return tuple(int(i) for i in np.argwhere(t.track < 0)[0])
+def no_junction(t):
+    """(layer, junction) of a junction absent from the layer."""
+    return tuple(int(i) for i in np.argwhere(~t.present())[0])
+
+
+def interrupt(t, j, k=K0):
+    """Takes junction j out of layer k only."""
+    t.triple[k, j], t.pos[k, j], t.pos_raw[k, j] = -1, np.nan, np.nan
 
 
 def absent(t, k=K0):
@@ -160,15 +166,15 @@ def present(t, k=K0):
 def lens_edge(t):
     """An edge row whose two junctions hold the same three grains, and another pair of them."""
     layer = np.repeat(np.arange(t.n_layers), np.diff(t.edge_offsets))
-    same = (t.triple[layer, t.edge_slots[:, 0]] == t.triple[layer, t.edge_slots[:, 1]]).all(1)
+    same = (t.triple[layer, t.edge_junctions[:, 0]] == t.triple[layer, t.edge_junctions[:, 1]]).all(1)
     e = int(np.flatnonzero(same)[0])
-    a, b, c = t.triple[layer[e], t.edge_slots[e, 0]].tolist()
+    a, b, c = t.triple[layer[e], t.edge_junctions[e, 0]].tolist()
     return e, next(pair for pair in ((a, b), (a, c), (b, c)) if pair != tuple(t.edge_pair[e].tolist()))
 
 
 def drop_edge(t, e):
     k = int(np.searchsorted(t.edge_offsets, e, side='right')) - 1
-    for name in ('edge_slots', 'edge_pair', 'edge_len_path', 'edge_vector'):
+    for name in ('edge_junctions', 'edge_pair', 'edge_len_path', 'edge_vector'):
         setattr(t, name, np.delete(getattr(t, name), e, axis=0))
     t.edge_offsets[k + 1:] -= 1
 
@@ -176,7 +182,7 @@ def drop_edge(t, e):
 def unlike(t, j, k=K0):
     """A junction of layer k that shares at most one grain with junction j."""
     shared = (t.triple[k][:, :, None] == t.triple[k, j][None, None, :]).sum((1, 2))
-    return int(np.flatnonzero((t.track[k] >= 0) & (shared < 2))[0])
+    return int(np.flatnonzero((t.present()[k]) & (shared < 2))[0])
 
 
 def fake_event(t, kind, k, grain):
@@ -188,23 +194,22 @@ def test_trajectory_corruptions_are_caught():
     exaca_graph = copy.deepcopy(exaca()[1])
     assert check_graph3d(exaca_graph, supported=False) == []
     W = exaca_graph.shape[1]
-    e0, j0, j1, g0 = int(exaca_graph.edge_offsets[K0]), occupied(exaca_graph), lasting(exaca_graph), present(exaca_graph)
+    e0, j0, j1, g0 = int(exaca_graph.edge_offsets[K0]), junction(exaca_graph), lasting(exaca_graph), present(exaca_graph)
     first_switch = int(np.flatnonzero(exaca_graph.events['kind'] == 'switch')[0])
     cases = [
         ('array shapes', lambda t: setattr(t, 'area', t.area[:, :-1])),
-        ('empty slot with a triple or a position', lambda t: put(t.pos, empty(t), 1.0)),
+        ('absent junction with grains or a position', lambda t: put(t.pos, no_junction(t), 1.0)),
         ('junction without three distinct sorted grains', lambda t: put(t.triple, (K0, j0, 1), t.triple[K0, j0, 0])),
         ('junction of an id that is no grain', lambda t: put(t.triple, (K0, j0, 2), 10 ** 6)),
         ('junction of a grain without cells',
          lambda t: put(t.triple, (K0, j0), sorted([*t.triple[K0, j0, :2].tolist(), int(t.gids[absent(t)])]))),
         ('junction position outside the layer', lambda t: put(t.pos, (K0, j0, 0), -3.0)),
         ('junction position far from its corner', lambda t: put(t.pos, (K0, j0), (t.pos_raw[K0, j0] + 3) % W)),
-        ('track id twice in a layer', lambda t: put(t.track, (K0, occupied(t, n=1)), t.track[K0, j0])),
-        ('track not in one slot over consecutive layers', lambda t: put(t.track, (K0, j1), t.track.max() + 1)),
-        ('track changes more than one grain in a layer', lambda t: put(t.triple, (K0, j1), t.triple[K0, unlike(t, j1)])),
-        ('edge slot out of range', lambda t: put(t.edge_slots, (e0, 0), t.n_slots)),
-        ('edge at an empty slot', lambda t: put(t.edge_slots, (int(t.edge_offsets[empty(t)[0]]), 0), empty(t)[1])),
-        ('edge from a junction to itself', lambda t: put(t.edge_slots, (e0, 1), t.edge_slots[e0, 0])),
+        ('junction not in one run of consecutive layers', lambda t: interrupt(t, j1)),
+        ('junction changes more than one grain in a layer', lambda t: put(t.triple, (K0, j1), t.triple[K0, unlike(t, j1)])),
+        ('edge junction out of range', lambda t: put(t.edge_junctions, (e0, 0), t.n_junctions)),
+        ('edge at an absent junction', lambda t: put(t.edge_junctions, (int(t.edge_offsets[no_junction(t)[0]]), 0), no_junction(t)[1])),
+        ('edge from a junction to itself', lambda t: put(t.edge_junctions, (e0, 1), t.edge_junctions[e0, 0])),
         ('edge pair not two sorted grains', lambda t: put(t.edge_pair, e0, t.edge_pair[e0, ::-1].copy())),
         ('edge length not a whole number of cell sides', lambda t: put(t.edge_len_path, e0, 2.5)),
         ('edge vector differs from its junctions', lambda t: put(t.edge_vector, (e0, 0), t.edge_vector[e0, 0] + 0.5)),
@@ -229,10 +234,10 @@ def test_trajectory_corruptions_are_caught():
 
 def test_sample_corruptions_are_caught():
     _, _, graph3d, _, samples = exaca()
-    G, J = len(graph3d.gids), graph3d.n_slots
+    G, J = len(graph3d.gids), graph3d.n_junctions
     base = samples[4]                                      # with a history layer
     k = base.physical_params['height']
-    j = occupied(graph3d, k)
+    j = junction(graph3d, k)
     assert k >= base.span and check_samples([samples[0], base], graph3d) == []
     cases = [
         ('sample without a layer of the grid', lambda s: put(s.physical_params, 'height', -1)),
@@ -371,28 +376,28 @@ def transforms(H, W):
 
 def differences(A, B, move):
     """What differs between 3D graph B and 3D graph A with its points moved: counts by kind (layers for
-    triples and edges, junctions for moved and tracks), and the largest distance between matched junctions."""
+    triples and edges, junctions for moved and matched), and the largest distance between matched junctions."""
     H, W = B.shape
     d = collections.Counter(valid=int((A.valid != B.valid).sum()), area=int((A.area != B.area).sum()),
                             sides=int((A.n_sides != B.n_sides).sum()))
-    worst, tracks = 0.0, {}
+    worst, matched = 0.0, {}
     for k in range(A.n_layers):
-        ja, jb = (np.flatnonzero(t.track[k] >= 0) for t in (A, B))
+        ja, jb = (np.flatnonzero(t.present()[k]) for t in (A, B))
         ta, tb = (list(map(tuple, t.triple[k, j].tolist())) for t, j in ((A, ja), (B, jb)))
         d['triples'] += sorted(ta) != sorted(tb)
         edges = lambda t: sorted(zip(map(tuple, t.edge_pair[t.edges_of(k)].tolist()), t.edge_len_path[t.edges_of(k)].tolist()))
         d['edges'] += edges(A) != edges(B)
-        slots = collections.defaultdict(list)
+        by_triple = collections.defaultdict(list)
         for j, triple in zip(jb, tb):
-            slots[triple].append(j)
+            by_triple[triple].append(j)
         for j, triple, p in zip(ja, ta, move(A.pos[k, ja])):
-            same = slots[triple]
+            same = by_triple[triple]
             if same:
                 off = np.hypot(*(wrap_delta(B.pos[k, same, i] - p[i], n, True) for i, n in ((0, W), (1, H))))
                 i = same[int(off.argmin())]
                 worst = max(worst, float(off.min()))
                 d['moved'] += off.min() > 1e-9
-                d['tracks'] += tracks.setdefault(int(A.track[k, j]), int(B.track[k, i])) != B.track[k, i]
+                d['matched'] += matched.setdefault(int(j), int(i)) != i
     events = lambda t: sorted((str(e['kind']), int(e['k']), int(e['grain']), *e['pair_old'].tolist(), int(e['n']))
                               for e in t.events)
     d['events'] = int(events(A) != events(B))
@@ -422,12 +427,12 @@ def test_exaca_graph_follows_the_stack_once_cleaned():
         for a, b in ((exaca_graph, exaca_graph_t), (graph3d, graph3d_t)):
             d, worst = differences(a, b, move)
             moved = d.pop('moved', 0)
-            d.pop('tracks', 0)                             # which junction of a switch keeps the slot: distance ties
+            d.pop('matched', 0)                            # which junction of a switch continues: distance ties
             assert d == {}, (name, d)
             if name != 'rot90':
                 assert moved == 0, (name, moved)
             else:
-                assert moved < 0.01 * a.occupied().sum() and worst <= 2 * MAX_SHIFT, (name, moved, worst)
+                assert moved < 0.01 * a.present().sum() and worst <= 2 * MAX_SHIFT, (name, moved, worst)
 
 
 if __name__ == '__main__':

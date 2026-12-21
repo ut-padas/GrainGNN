@@ -94,7 +94,7 @@ def test_removal_shows_the_elimination_at_the_onset():
     r = graph3d.gids.tolist().index(g)
     assert (graph3d.area[:, r] > 0).tolist() == [k < k0 for k in range(graph3d.n_layers)]
     for k in range(graph3d.n_layers):                                   # torus with no lens: junctions = 2 * grains
-        assert graph3d.occupied()[k].sum() == 2 * graph3d.alive()[k].sum()
+        assert graph3d.present()[k].sum() == 2 * graph3d.alive()[k].sum()
         assert graph3d.area[k].sum() == ids[k].size
 
 
@@ -124,6 +124,8 @@ def test_removal_drops_a_grain_that_comes_in():
     assert not (ids[:3] == new).any() and (ids[3:] == new).any()
     exaca_graph = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
     graph3d, kept, sched, painted, _ = remove_unsupported_grains(VoxelGrid(ids=ids, cell=1.0, dz=1.0), exaca_graph=exaca_graph)
+    before, after = exaca_graph.present()[2], exaca_graph.present()[3]
+    assert exaca_graph.n_junctions == before.sum() + (after & ~before).sum(), 'a junction that starts gets its own row'
     assert sched[new] == 3 and not (kept.ids == new).any()
     assert schedule_kinds(exaca_graph, sched)['came_in'] == 1 and schedule_kinds(exaca_graph, sched)['few_sides'] == 0
     assert graph3d.valid.all() and check_graph3d(graph3d) == []

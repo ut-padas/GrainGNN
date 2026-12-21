@@ -16,7 +16,7 @@ def test_static_samples():
     graph3d = build_graph3d(VoxelGrid(ids=ids, cell=0.5, dz=0.25))
     samples = build_samples(graph3d, G=5.0, R=1.0, span=2)
     assert len(samples) == 4 and [s.physical_params['height'] for s in samples] == [0, 1, 2, 3]
-    s = samples[0]; nG, J = len(graph3d.gids), graph3d.n_slots
+    s = samples[0]; nG, J = len(graph3d.gids), graph3d.n_junctions
     assert s.features == {'grain': ['x', 'y', 'z', 'area', 'cosx', 'sinx', 'cosz', 'sinz', 'span', 'darea'],
                           'joint': ['x', 'y', 'z', 'G', 'V', 'span', 'dx', 'dy']}
     assert s.feature_dicts['grain'].shape == (nG, 10) and s.feature_dicts['joint'].shape == (J, 8)
@@ -47,7 +47,7 @@ def test_run_parameters_on_the_junctions():
     eps = build_samples(graph3d, G=5.0, R=1.0, span=2, params={'epsilon': 0.002}, features=('G', 'V', 'epsilon'))
     s, e = base[2], eps[2]
     assert e.features['joint'] == ['x', 'y', 'z', 'G', 'V', 'epsilon', 'span', 'dx', 'dy']
-    assert e.feature_dicts['joint'].shape == (graph3d.n_slots, 9) and np.allclose(e.feature_dicts['joint'][:, 5], 0.5)
+    assert e.feature_dicts['joint'].shape == (graph3d.n_junctions, 9) and np.allclose(e.feature_dicts['joint'][:, 5], 0.5)
     assert np.array_equal(np.delete(e.feature_dicts['joint'], 5, axis=1), s.feature_dicts['joint'])
     only = build_samples(graph3d, G=5.0, R=1.0, span=2, params={'epsilon': 0.001}, features=('epsilon',))[0]
     assert only.features['joint'] == ['x', 'y', 'z', 'epsilon', 'span', 'dx', 'dy'] and np.allclose(only.feature_dicts['joint'][:, 3], 0.25)
@@ -109,17 +109,17 @@ def test_moving_seeds_samples_masks_and_events():
     for s in samples:
         k = s.physical_params['height']; m = k + span
         mask = s.mask['joint'][:, 0].astype(bool)
-        same = (graph3d.track[k] >= 0) & (graph3d.track[k] == graph3d.track[m]) & np.all(graph3d.triple[k] == graph3d.triple[m], axis=1)
+        same = graph3d.present()[k] & graph3d.present()[m] & np.all(graph3d.triple[k] == graph3d.triple[m], axis=1)
         assert (mask == same).all()
         ev = s.target_dicts['edge_event']; E = s.edge_index_dicts[('joint', 'connect', 'joint')]
         assert (s.mask['edge'] == (ev >= 0)).all() and (ev[:len(ev) // 2] == ev[len(ev) // 2:]).all()
-        joined = {frozenset(p) for p in graph3d.edge_slots[graph3d.edges_of(m)].tolist()}
+        joined = {frozenset(p) for p in graph3d.edge_junctions[graph3d.edges_of(m)].tolist()}
         for i in range(len(ev)):
             a, b = int(E[0, i]), int(E[1, i])
-            kept = graph3d.track[k, a] == graph3d.track[m, a] and graph3d.track[k, b] == graph3d.track[m, b] and frozenset((a, b)) in joined
+            kept = graph3d.present()[m, [a, b]].all() and frozenset((a, b)) in joined
             assert (ev[i] >= 0) == kept
         n_switch += int((ev == 1).sum()) // 2
-        gone = (graph3d.track[k] >= 0) & (graph3d.track[m] != graph3d.track[k])
+        gone = graph3d.present()[k] & ~graph3d.present()[m]
         assert np.allclose(s.target_dicts['joint'][gone], -SCALING['joint'] * graph3d.pos[k, gone] / n)
     assert n_switch > 0
     # at span 1 every resolved switch of the 3D graph is a switching edge of the sample
@@ -128,14 +128,14 @@ def test_moving_seeds_samples_masks_and_events():
         ev = s.target_dicts['edge_event']; E = s.edge_index_dicts[('joint', 'connect', 'joint')]
         by_layer[s.physical_params['height'] + 1] = {frozenset((int(E[0, i]), int(E[1, i]))) for i in np.flatnonzero(ev == 1)}
     resolved = [e for e in graph3d.events_of('switch') if e['pair_new'][0] >= 0]
-    assert resolved and all(frozenset(e['slots'].tolist()) in by_layer[int(e['k'])] for e in resolved)
+    assert resolved and all(frozenset(e['junctions'].tolist()) in by_layer[int(e['k'])] for e in resolved)
 
 
 def test_long_edges_keep_their_length():
     ids = few_grains_grid(); n = ids.shape[1]
     graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
     assert graph3d.valid.all()
-    length = [dict(zip(map(tuple, np.sort(graph3d.edge_slots[graph3d.edges_of(k)], 1).tolist()),
+    length = [dict(zip(map(tuple, np.sort(graph3d.edge_junctions[graph3d.edges_of(k)], 1).tolist()),
                        (np.hypot(*graph3d.edge_vector[graph3d.edges_of(k)].T) / n).tolist())) for k in range(graph3d.n_layers)]
     samples = build_samples(graph3d, 1.0, 1.0, span=2, stride=1)
     assert len(samples) == 4
@@ -198,7 +198,7 @@ def test_samples_feed_the_model():
     model = GrainNN_regressor(hp, False, True); model.eval()
     with torch.no_grad():
         out = model(b.x_dict, b.edge_index_dict, b.edge_attr_dict)
-    J, nG = graph3d.n_slots, len(graph3d.gids)
+    J, nG = graph3d.n_junctions, len(graph3d.gids)
     assert out['joint'].shape == (J, 2) and out['grain'].shape[0] == nG and out['edge'].shape == (b['mask']['edge'].shape[0],)
     loss = torch.mean(b['mask']['joint'] * (b.y_dict['joint'] - out['joint']) ** 2) + torch.mean(b['mask']['edge'] * (b.y_dict['edge'] - out['edge']) ** 2)
     assert torch.isfinite(loss)

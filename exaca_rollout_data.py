@@ -50,16 +50,16 @@ def frame_areas(frames, n_grains):
 def layer_graph(traj, graph3d, k, legacy_id, scale):
     """The graph of layer k on the legacy trajectory traj: the junctions as vertices at their positions
     times `scale`, their three grains, and the boundaries in both directions as the legacy init would list them (its
-    own angular sort of each grain's vertices fails on non-convex grains). Returns the slots, in vertex order."""
-    slots = np.flatnonzero(graph3d.track[k] >= 0)
-    for j, slot in enumerate(slots):
-        traj.vertices[j] = np.array(graph3d.pos[k, slot]) * scale
-        traj.vertex2joint[j] = set(int(legacy_id[g]) for g in graph3d.triple[k, slot])
+    own angular sort of each grain's vertices fails on non-convex grains). Returns the junctions, in vertex order."""
+    junctions = np.flatnonzero(graph3d.present()[k])
+    for v, j in enumerate(junctions):
+        traj.vertices[v] = np.array(graph3d.pos[k, j]) * scale
+        traj.vertex2joint[v] = set(int(legacy_id[g]) for g in graph3d.triple[k, j])
     traj.joint2vertex = dict((tuple(sorted(grains)), j) for j, grains in traj.vertex2joint.items())
-    vertex_of = {int(slot): j for j, slot in enumerate(slots)}
-    for a, b in graph3d.edge_slots[graph3d.edges_of(k)].tolist():
+    vertex_of = {int(j): v for v, j in enumerate(junctions)}
+    for a, b in graph3d.edge_junctions[graph3d.edges_of(k)].tolist():
         traj.edges += [[vertex_of[a], vertex_of[b]], [vertex_of[b], vertex_of[a]]]
-    return slots
+    return junctions
 
 
 def build(vtk, orientations, G, R, seed, theta_x='tilted', verbose=False):
@@ -93,11 +93,11 @@ def build_from_grid(grid, G, R, seed, verbose=False):
                             physical_params={'G': float(G), 'R': float(R)})
     k0 = int(layers[0])
     scale = size / W / (size - 1)                                   # voxels -> legacy normalised units
-    slots = layer_graph(traj, graph3d, k0, legacy_id, scale)
+    junctions = layer_graph(traj, graph3d, k0, legacy_id, scale)
     traj.theta_x, traj.theta_z = np.zeros(1 + n_grains), np.zeros(1 + n_grains)
     theta = np.nan_to_num(graph3d.theta)
     traj.theta_x[1:], traj.theta_z[1:] = theta[:, 0], theta[:, 1]
-    traj.num_regions, traj.num_vertices = n_grains, len(slots)
+    traj.num_regions, traj.num_vertices = n_grains, len(junctions)
     traj.alpha_pde_frames = np.ascontiguousarray(np.transpose(frames, (1, 0, 2)))     # (x, y, frame), as load_pde_data
     traj.alpha_pde = traj.alpha_pde_frames[:, :, 0].T
     traj.alpha_field = traj.alpha_pde.copy()
@@ -117,7 +117,7 @@ def build_from_grid(grid, G, R, seed, verbose=False):
         raise RuntimeError(f'{len(bad)} junctions without three neighbours: {bad[:5]}')
     traj.form_states_tensor(0)
     hg0 = traj.states[0]
-    return traj, hg0, dict(layers=K, grains=n_grains, junctions=len(slots), edges=len(traj.edges),
+    return traj, hg0, dict(layers=K, grains=n_grains, junctions=len(junctions), edges=len(traj.edges),
                            eliminations=sum(len(e) for e in events), error_layer=float(traj.error_layer))
 
 
