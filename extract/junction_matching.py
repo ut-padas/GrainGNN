@@ -23,7 +23,7 @@ class Matching:
     matched: dict                    # jid in prev -> jid in cur
     ended: list                      # jids of prev with no successor
     started: list                    # jids of cur with no predecessor
-    changed: set                     # jids of prev whose successor has a different triple (track_stack does not read it)
+    changed: set                     # jids of prev whose successor has a different triple (build_graph3d does not read it)
 
 
 def distances(old, new, shape, periodic):
@@ -35,7 +35,7 @@ def distances(old, new, shape, periodic):
 
 def id_rows(triples, fill):
     """The id tuples as rows of one array, the shorter ones filled up with `fill` (an id none of them holds). A
-    triple has four ids where four grains meet in a slice graph built without cleanup."""
+    triple has four ids where four grains meet in a 2D graph built without cleanup."""
     width = max(map(len, triples))
     return np.array([triple + (fill,) * (width - len(triple)) for triple in triples])
 
@@ -98,7 +98,7 @@ def match_changed(prev, cur, leftover_prev, leftover_cur, max_jump=None):
 
 
 def match_junctions(prev, cur, max_jump=None):
-    """Link the junctions of SliceGraph prev to those of SliceGraph cur (same shape and periodicity). Returns a
+    """Link the junctions of Graph2D prev to those of Graph2D cur (same shape and periodicity). Returns a
     Matching.
 
     Stage 1 matches by triple (match_by_triple). Stage 2 pairs the leftovers whose triples share two grains, by

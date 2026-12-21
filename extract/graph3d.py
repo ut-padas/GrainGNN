@@ -1,17 +1,17 @@
-"""The run graph: the tracked graph of one stack with the parameters of its run, written by python -m extract.graph and
+"""The 3D graph: the tracked graph of one grid with the parameters of its run, written by python -m extract.graph and
 read by the sample builder.
 
 Everything is indexed by layer k and, for junctions, by slot. A slot is a row that a junction occupies for as long
 as it is tracked; when the junction vanishes, the slot is handed to a junction created by the same event (or kept
 free for a later one). This is the form GrainGNN consumes: a fixed set of junction rows whose occupants come and
 go. The `track` array distinguishes successive occupants of the same slot. Grains are indexed by row in `gids`.
-Positions are in cells of the (padded, when walled) slice image; heights are in um. The run parameters are kept as
+Positions are in cells of the (padded, when walled) layer image; heights are in um. The run parameters are kept as
 given (units: exaca_reader); features and their scaling are chosen when the dataset is built.
 
 Track grains and junctions through the layers of a stack.
 
-track_stack links the slice graphs of consecutive layers (junction_matching) into a Trajectory. Slots: see
-Trajectory. A slot freed by a junction that ended is handed to a junction that started in the same step, first to
+build_graph3d links the 2D graphs of consecutive layers (junction_matching) into a Graph3D. Slots: see
+Graph3D. A slot freed by a junction that ended is handed to a junction that started in the same step, first to
 one that shares two grains with it (the GrainGNN convention of a new junction inheriting an old vertex). Grains are
 tracked by their id, which is the same in every layer. Events are recorded at the first layer where the new state
 is seen:
@@ -29,16 +29,16 @@ ends them.
 from dataclasses import dataclass, field
 import json, os
 import numpy as np
-from .graph2d import build_slice_graph
+from .graph2d import build_graph2d
 from .periodic_grid import distance
 from .junction_matching import match_junctions
 
-# Counts kept per layer from the report of its slice graph (build_slice_graph).
+# Counts kept per layer from the report of its 2D graph (build_graph2d).
 REPORT_KEYS = ('junctions', 'edges', 'grains', 'island_cells', 'corner_cells', 'lenses', 'enclosed',
                'duplicate_triples')
-FIDELITY_KEYS = ('painted',       # cells whose id the GrainGNN view changed
+FIDELITY_KEYS = ('painted',       # cells whose id the grid after grain removal changed
                  'lost',          # cells whose id in the drawing differs from the original
-                 'lost_view',     # cells whose id in the drawing differs from the view
+                 'lost_view',     # cells whose id in the drawing differs from the grid after grain removal
                  'untiled',       # cells covered by no polygon or by several
                  'grains',        # grains with cells in the original layer
                  'lost_grains')   # of those, the grains with no cell in the drawing
@@ -51,23 +51,23 @@ EVENT_DTYPE = np.dtype([('kind', 'U10'),            # eliminate, two_sided, encl
                         ('slots', np.int32, 2),     # switch: the two junction slots at the ends of the edge
                         ('n', np.int32)])           # eliminate: sides before; appear/two_sided/enclosed: sides now
 
-# The arrays of a saved run graph, under the names of the Trajectory fields: those always written, those written when set.
+# The arrays of a saved 3D graph, under the names of the Graph3D fields: those always written, those written when set.
 ARRAY_FIELDS = ('valid', 'report', 'gids', 'theta', 'area', 'centroid', 'n_sides', 'pos', 'pos_raw', 'triple',
                 'track', 'edge_offsets', 'edge_slots', 'edge_pair', 'edge_len_path', 'edge_vector', 'events')
 OPTIONAL_FIELDS = ('fidelity',)
 
 
 @dataclass
-class Trajectory:
-    """Grain and junction tracks of one stack; see the module docstring for the indexing."""
-    shape: tuple                 # (H, W) of the slice images used for positions
+class Graph3D:
+    """Grain and junction tracks of one grid; see the module docstring for the indexing."""
+    shape: tuple                 # (H, W) of the layer images used for positions
     periodic: tuple              # (x, y)
     cell: float                  # um per cell in the plane
     dz: float                    # um between layers
     z0: float                    # height of layer 0 (um)
-    source: str                  # path of the VTK file the stack was read from (Field.source)
-    valid: np.ndarray            # (K,) bool: the slice graph of the layer is valid and the layer is within the GrainGNN view
-    report: np.ndarray           # (K, len(REPORT_KEYS)) int: counts from the report of the layer's slice graph
+    source: str                  # path of the VTK file the grid was read from (VoxelGrid.source)
+    valid: np.ndarray            # (K,) bool: the 2D graph of the layer is valid and its grains are not all dead
+    report: np.ndarray           # (K, len(REPORT_KEYS)) int: counts from the report of the layer's 2D graph
     gids: np.ndarray             # (G,) grain id of each grain row
     theta: np.ndarray            # (G, 2) theta_x, theta_z in radians, nan when unknown
     area: np.ndarray             # (K, G) cells, 0 when the grain is absent
@@ -131,16 +131,16 @@ class Trajectory:
 
     @classmethod
     def load(cls, path):
-        """The Trajectory saved at `path`; name and params are empty for a file saved without them. ValueError for a
-        file that is not a run graph of this version."""
+        """The Graph3D saved at `path`; name and params are empty for a file saved without them. ValueError for a
+        file that is not a 3D graph of this version."""
         with np.load(path, allow_pickle=False) as data:
             meta = saved_meta(data, path)
             missing = [name for name in ARRAY_FIELDS if name not in data]
             if missing:
-                raise ValueError(f'{path}: a run graph of another version, without {", ".join(missing)}')
+                raise ValueError(f'{path}: a 3D graph of another version, without {", ".join(missing)}')
             arrays = {name: data[name] for name in ARRAY_FIELDS}
             arrays.update({name: data[name] for name in OPTIONAL_FIELDS if name in data})
-        # Report and fidelity columns by name: a run graph saved with other columns loads in this version's layout.
+        # Report and fidelity columns by name: a 3D graph saved with other columns loads in this version's layout.
         arrays['report'] = named_columns(arrays['report'], meta.get('report_keys', REPORT_KEYS), REPORT_KEYS, path)
         if 'fidelity' in arrays:
             saved = meta.get('fidelity_keys', FIDELITY_KEYS)
@@ -155,25 +155,25 @@ def named_columns(table, saved, wanted, path):
     saved = list(saved)
     missing = [key for key in wanted if key not in saved]
     if missing:
-        raise ValueError(f'{path}: a run graph of another version, without {", ".join(missing)}')
+        raise ValueError(f'{path}: a 3D graph of another version, without {", ".join(missing)}')
     return table[:, [saved.index(key) for key in wanted]]
 
 
 def saved_meta(data, path):
-    """The meta entry of an open npz file; ValueError for a file that is not a run graph."""
+    """The meta entry of an open npz file; ValueError for a file that is not a 3D graph."""
     if 'meta' not in data:
-        raise ValueError(f'{path}: not a run graph')
+        raise ValueError(f'{path}: not a 3D graph')
     return json.loads(str(data['meta']))
 
 
 def read_meta(path):
-    """The scalar entries of a saved Trajectory (name, params, shape, ...) without its arrays."""
+    """The scalar entries of a saved Graph3D (name, params, shape, ...) without its arrays."""
     with np.load(path, allow_pickle=False) as data:
         return saved_meta(data, path)
 
 
 def event(kind, k, grain=-1, pair_old=NONE2, pair_new=NONE2, slots=NONE2, n=-1):
-    """One row of Trajectory.events, in the field order of EVENT_DTYPE."""
+    """One row of Graph3D.events, in the grid order of EVENT_DTYPE."""
     return (kind, k, grain, pair_old, pair_new, slots, n)
 
 
@@ -301,7 +301,7 @@ def layer_rows(cur, slot, track):
 
 
 def pack_layers(junction_layers, edge_layers, n_slots):
-    """The arrays that layer_rows gives for every layer as those of a Trajectory: the junction arrays scattered by
+    """The arrays that layer_rows gives for every layer as those of a Graph3D: the junction arrays scattered by
     slot into (K, J, ...) arrays, the edge arrays joined, with the offset of each layer."""
     K, J = len(junction_layers), n_slots
     junctions = dict(pos=np.full((K, J, 2), np.nan), pos_raw=np.full((K, J, 2), np.nan),
@@ -315,42 +315,42 @@ def pack_layers(junction_layers, edge_layers, n_slots):
     return dict(junctions, edge_offsets=np.concatenate([[0], np.cumsum(counts)]).astype(np.int64), **edges)
 
 
-def slice_graphs(field, wall_id=None, known=None, **slice_kwargs):
-    """The slice graph of every layer of `field`, as a list of SliceGraph.
+def build_graphs2d(grid, wall_id=None, known=None, **graph2d_kwargs):
+    """The 2D graph of every layer of `grid`, as a list of Graph2D.
 
-    wall_id       passed to build_slice_graph for non-periodic axes
-    known         the slice graphs built before, None in the place of each one still to build
-    slice_kwargs  further arguments of build_slice_graph (cleanup, fit_len, refine)
+    wall_id       passed to build_graph2d for non-periodic axes
+    known         the 2D graphs built before, None in the place of each one still to build
+    graph2d_kwargs  further arguments of build_graph2d (cleanup, fit_len, refine)
     """
-    known = known if known is not None else [None] * field.nk
-    return [graph if graph is not None else build_slice_graph(field.ids[k], field.periodic, wall_id=wall_id, **slice_kwargs)
+    known = known if known is not None else [None] * grid.nk
+    return [graph if graph is not None else build_graph2d(grid.ids[k], grid.periodic, wall_id=wall_id, **graph2d_kwargs)
             for k, graph in enumerate(known)]
 
 
-def grain_table(field, wall_id=None):
-    """The grains of a stack, the wall excluded. Returns (gids: their ids in ascending order, row: id -> row in
-    gids, theta: (G, 2) orientation of each grain, nan where field.theta has none)."""
-    gids = np.unique(field.ids)
+def grain_table(grid, wall_id=None):
+    """The grains of a grid, the wall excluded. Returns (gids: their ids in ascending order, row: id -> row in
+    gids, theta: (G, 2) orientation of each grain, nan where grid.theta has none)."""
+    gids = np.unique(grid.ids)
     if wall_id is not None:
         gids = gids[gids != wall_id]
     row = {int(g): r for r, g in enumerate(gids)}
     theta = np.full((len(gids), 2), np.nan)
     for g, r in row.items():
-        if g in field.theta:
-            theta[r] = field.theta[g]
+        if g in grid.theta:
+            theta[r] = grid.theta[g]
     return gids, row, theta
 
 
-def grain_layers(graphs, row):
-    """The arrays of a Trajectory that the slice graphs give without tracking: valid, report, area, centroid,
+def grain_layers(graphs2d, row):
+    """The arrays of a Graph3D that the 2D graphs give without tracking: valid, report, area, centroid,
     n_sides. row is id -> grain row (grain_table)."""
-    K, G = len(graphs), len(row)
+    K, G = len(graphs2d), len(row)
     valid = np.zeros(K, bool)
     report = np.zeros((K, len(REPORT_KEYS)), np.int32)
     area = np.zeros((K, G), np.int32)
     centroid = np.full((K, G, 2), np.nan)
     n_sides = np.zeros((K, G), np.int16)
-    for k, graph in enumerate(graphs):
+    for k, graph in enumerate(graphs2d):
         valid[k] = graph.valid
         report[k] = [graph.report.get(key, 0) for key in REPORT_KEYS]
         for grain in graph.grains.values():
@@ -361,24 +361,24 @@ def grain_layers(graphs, row):
     return dict(valid=valid, report=report, area=area, centroid=centroid, n_sides=n_sides)
 
 
-def track_stack(field, wall_id=None, max_jump=None, verbose=False, graphs=None, **slice_kwargs):
-    """The slice graphs of `field` linked into a Trajectory.
+def build_graph3d(grid, wall_id=None, max_jump=None, verbose=False, graphs2d=None, **graph2d_kwargs):
+    """The 2D graphs of `grid` linked into a Graph3D.
 
-    field         extract.voxel_grid.Field
-    wall_id       passed to build_slice_graph for non-periodic axes
+    grid         extract.voxel_grid.VoxelGrid
+    wall_id       passed to build_graph2d for non-periodic axes
     max_jump      cells; the farthest a junction may move between layers while changing its triple (None: no limit;
                   sharing two grains already confines the candidates to one grain boundary)
-    graphs        the slice graphs when already built (slice_graphs with the same wall_id and slice_kwargs)
-    slice_kwargs  further arguments of build_slice_graph (cleanup, fit_len, refine)
+    graphs2d        the 2D graphs when already built (build_graphs2d with the same wall_id and graph2d_kwargs)
+    graph2d_kwargs  further arguments of build_graph2d (cleanup, fit_len, refine)
     """
-    graphs = slice_graphs(field, wall_id, graphs, **slice_kwargs)
-    gids, row, theta = grain_table(field, wall_id)
-    grains = grain_layers(graphs, row)
+    graphs2d = build_graphs2d(grid, wall_id, graphs2d, **graph2d_kwargs)
+    gids, row, theta = grain_table(grid, wall_id)
+    grains = grain_layers(graphs2d, row)
     junction_layers, edge_layers, events = [], [], []
     table = SlotTable()
     prev, prev_slot, prev_track = None, None, None
 
-    for k, cur in enumerate(graphs):
+    for k, cur in enumerate(graphs2d):
         if prev is None:                                                   # layer 0: one slot and track per junction
             slot = {jid: table.open() for jid in sorted(cur.junctions)}
             track = {jid: table.new_track() for jid in sorted(cur.junctions)}
@@ -396,7 +396,7 @@ def track_stack(field, wall_id=None, max_jump=None, verbose=False, graphs=None, 
             print(f'layer {k}: {len(cur.junctions)} junctions, {len(cur.grains)} grains, '
                   f'{"valid" if cur.valid else "INVALID"}, slots {table.n_slots}')
 
-    traj = Trajectory(shape=graphs[0].shape, periodic=field.periodic, cell=field.cell, dz=field.dz, z0=field.z0,
-                      source=field.source, gids=gids.astype(np.int32), theta=theta, events=np.array(events, dtype=EVENT_DTYPE),
+    graph3d = Graph3D(shape=graphs2d[0].shape, periodic=grid.periodic, cell=grid.cell, dz=grid.dz, z0=grid.z0,
+                      source=grid.source, gids=gids.astype(np.int32), theta=theta, events=np.array(events, dtype=EVENT_DTYPE),
                       **grains, **pack_layers(junction_layers, edge_layers, table.n_slots))
-    return traj
+    return graph3d

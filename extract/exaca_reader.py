@@ -17,7 +17,7 @@ name):
 import json, os, re, warnings
 from urllib.parse import unquote
 import numpy as np
-from .voxel_grid import Field
+from .voxel_grid import VoxelGrid
 
 # legacy VTK value type -> numpy type; BINARY files hold the values big-endian
 _VTK_TYPES = {'char': 'i1', 'signed_char': 'i1', 'unsigned_char': 'u1', 'short': 'i2', 'unsigned_short': 'u2',
@@ -152,7 +152,7 @@ class _LegacyVTK:
 
 
 def read_vtk(path, array='GrainID'):
-    """Legacy VTK STRUCTURED_POINTS written by ExaCA (ASCII or BINARY). Returns a Field with ids[z, y, x] in cells
+    """Legacy VTK STRUCTURED_POINTS written by ExaCA (ASCII or BINARY). Returns a VoxelGrid with ids[z, y, x] in cells
     of `cell` um, from the point array `array` or, without one, the cell array of that name (one cell less along
     each axis). Spacing is converted from metres when the file uses them."""
     vtk = _LegacyVTK(path)
@@ -175,7 +175,7 @@ def read_vtk(path, array='GrainID'):
         raise IOError(f'{path}: array {array!r} has {values.size} values, the grid {shape}')
     sx, _, sz = vtk.spacing
     to_um = 1e6 if sx < 1e-3 else 1.0                                      # ExaCA writes metres; a larger spacing is in um
-    return Field(ids=values.reshape(shape).astype(np.int32, copy=False), cell=float(sx * to_um), dz=float(sz * to_um),
+    return VoxelGrid(ids=values.reshape(shape).astype(np.int32, copy=False), cell=float(sx * to_um), dz=float(sz * to_um),
                  source=str(path))
 
 

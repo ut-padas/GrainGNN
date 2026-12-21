@@ -1,4 +1,4 @@
-"""Pixel cleanup of one grain-id slice: the smallest edits that make it representable as a trivalent polygon network.
+"""Pixel cleanup of one grain-id layer: the smallest edits that make it representable as a trivalent polygon network.
 
 remove_islands      every grain keeps its largest 4-connected piece; the other pieces are repainted from the
                     outside in, each cell taking the id of the surrounding grain it touches most; the wall keeps

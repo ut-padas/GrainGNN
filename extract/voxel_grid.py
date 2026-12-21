@@ -1,10 +1,10 @@
-"""The grain-id stack that every stage of the extractor reads."""
+"""The grain-id grid that every stage of the extractor reads."""
 from dataclasses import dataclass, field
 import numpy as np
 
 
 @dataclass
-class Field:
+class VoxelGrid:
     """Integer grain ids as ids[k, y, x]; k is a layer of cells along z."""
     ids: np.ndarray                             # int32 [nk, ny, nx]
     cell: float                                 # in-plane cell size (um)

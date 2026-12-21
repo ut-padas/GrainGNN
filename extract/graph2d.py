@@ -1,6 +1,6 @@
-"""The slice graph: the grain-boundary network of a 2D grain-id image.
+"""The 2D graph: the grain-boundary network of a 2D grain-id image.
 
-build_slice_graph(S) runs, in order:
+build_graph2d(S) runs, in order:
   cleanup      voxel_cleanup.remove_islands and voxel_cleanup.split_bad_corners (reported, never silent)
   junctions    boundary_tracing.find_junctions: one junction per junction corner, traced edges
   positions    refine_junctions: intersect lines fitted to the start of the incident boundary paths
@@ -52,7 +52,7 @@ class Edge:
 
 @dataclass
 class Grain:
-    """One grain of the slice as a polygon: junctions and edges in cyclic order, pixel area and centroid."""
+    """One grain of the layer as a polygon: junctions and edges in cyclic order, pixel area and centroid."""
     gid: int
     area: int                    # cells
     centroid: np.ndarray         # (x, y), mean of its junction positions, unwrapped along the edges of the polygon;
@@ -64,8 +64,8 @@ class Grain:
 
 
 @dataclass
-class SliceGraph:
-    """The slice graph: the network of one slice, as returned by build_slice_graph."""
+class Graph2D:
+    """The 2D graph: the network of one layer, as returned by build_graph2d."""
     shape: tuple                 # (H, W) of `cleaned`, padded by one cell on each walled axis
     periodic: tuple              # (x, y)
     junctions: dict              # jid -> Junction
@@ -124,9 +124,9 @@ def incident_lines(junction_table, edge_table, shape, periodic, fit_len):
                                             edge_table.offsets[eid[rows] + 1, None] - 1 - step)]
         # A path is unwrapped from its start: read from its end, it is moved to the image next to this junction.
         back = ~from_start[rows]
-        raw = junction_table.pos_raw[jid[rows[back]]]
+        corner = junction_table.pos_raw[jid[rows[back]]]
         start = points[back, 0]
-        start = raw + offset(start, raw, shape, periodic)
+        start = corner + offset(start, corner, shape, periodic)
         points[back] = points[back] - points[back, :1] + start[:, None]
         centre[rows], normal[rows] = fit_lines(points)
     return jid, centre, normal
@@ -307,7 +307,7 @@ def build_grains(S, junctions, edges, periodic, wall_id=None):
     grains = {}
     for gid in area:
         cycle = cycles[gid]
-        if gid not in centroid:                                # enclosed grain, or one grain filling the slice:
+        if gid not in centroid:                                # enclosed grain, or one grain filling the layer:
             yy, xx = np.where(S == gid)                        # the mean of its cells, not unwrapped across a periodic seam
             centroid[gid] = np.array([xx.mean(), yy.mean()])
         two_sided = len(neighbours[gid]) == 2
@@ -345,8 +345,8 @@ def validate(junctions, edges, grains, n_open_cycles, periodic, wall_id=None):
     return valid, report
 
 
-def build_slice_graph(S, periodic=(True, True), wall_id=None, cleanup=True, fit_len=FIT_LEN, refine=True):
-    """Build the grain-boundary network of one slice (see the module docstring).
+def build_graph2d(S, periodic=(True, True), wall_id=None, cleanup=True, fit_len=FIT_LEN, refine=True):
+    """Build the grain-boundary network of one layer (see the module docstring).
 
     S          2D integer grain ids, S[i, j] with i = y and j = x
     periodic   (x, y) periodicity flags
@@ -374,5 +374,5 @@ def build_slice_graph(S, periodic=(True, True), wall_id=None, cleanup=True, fit_
     grains, n_open = build_grains(S, junctions, edges, periodic, wall_id)
     valid, stats = validate(junctions, edges, grains, n_open, periodic, wall_id)
     report.update(stats)
-    return SliceGraph(shape=S.shape, periodic=periodic, junctions=junctions, edges=edges, grains=grains, valid=valid,
+    return Graph2D(shape=S.shape, periodic=periodic, junctions=junctions, edges=edges, grains=grains, valid=valid,
                       report=report, cleaned=S)

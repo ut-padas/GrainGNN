@@ -1,68 +1,68 @@
-"""The stack as GrainGNN can represent it.
+"""Removal of the grains that GrainGNN cannot represent.
 
 GrainGNN removes a grain once it is down to two junctions and brings none in or back, so a grain is dead from the
 first layer in which
   - it has at most two neighbours (a lens, an enclosed grain, a grain alone in its layer),
   - it has no cells, after a layer in which it had some, or
   - it has cells, after a layer in which it had none (it comes in above layer 0, or comes back).
-track_view takes the first two from the stack as it is (dead_schedule), paints the dead grains out (paint_dead:
-their cells go to the live neighbours) and tracks the painted stack. view_onsets then finds the grains that the
-painted stack still cannot keep, the third case and the neighbours that painting left with two sides, and the
-round is repeated with them until there are none. A layer whose grains are all dead is beyond the view: it is kept
-as it is and marked invalid.
-On the painted stack a lens is one boundary between its two neighbours and an enclosed grain is absorbed; the
+remove_unsupported_grains takes the first two from the grid as it is (dead_schedule), paints the dead grains out (paint_dead:
+their cells go to the live neighbours) and tracks the painted stack. unsupported_onsets then finds the grains that the
+painted grid still cannot keep, the third case and the neighbours that painting left with two sides, and the
+round is repeated with them until there are none. A layer whose grains are all dead is kept as it is and marked
+invalid.
+On the painted grid a lens is one boundary between its two neighbours and an enclosed grain is absorbed; the
 elimination of the grain is seen at the layer of its onset, with the number of sides it had the layer before.
 """
 from dataclasses import replace
 from typing import NamedTuple
 import numpy as np
-from .voxel_grid import Field
+from .voxel_grid import VoxelGrid
 from .periodic_grid import neighbour_cells, SIDES
-from .graph3d import Trajectory, slice_graphs, track_stack
+from .graph3d import Graph3D, build_graphs2d, build_graph3d
 
-MAX_ROUNDS = 4          # paint-and-track rounds of track_view before it gives up
+MAX_ROUNDS = 4          # paint-and-track rounds of remove_unsupported_grains before it gives up
 
 
-class View(NamedTuple):
-    """What track_view returns."""
-    traj: Trajectory        # the view tracked: the run graph
-    field: Field            # the stack with the dead grains painted out
+class RemovalResult(NamedTuple):
+    """What remove_unsupported_grains returns."""
+    graph3d: Graph3D        # the 3D graph of `grid`
+    grid: VoxelGrid            # the grid with the dead grains painted out
     schedule: dict          # grain id -> first layer from which it is dead
     painted: np.ndarray     # (K,) cells painted in each layer
-    graphs: list            # the slice graphs of `field`
+    graphs2d: list            # the 2D graphs of `grid`
 
 
-def first_layers(traj, where):
+def first_layers(graph3d, where):
     """gid -> first layer in which where[layer, grain] holds, for the grains that have one."""
-    return {gid: k for gid, k, found in zip(traj.gids.tolist(), where.argmax(0).tolist(), where.any(0).tolist()) if found}
+    return {gid: k for gid, k, found in zip(graph3d.gids.tolist(), where.argmax(0).tolist(), where.any(0).tolist()) if found}
 
 
-def few_sided(traj):
+def few_sided(graph3d):
     """(K, G) bool: the grain has cells in the layer and at most two neighbours."""
-    return traj.alive() & (traj.n_sides <= 2)
+    return graph3d.alive() & (graph3d.n_sides <= 2)
 
 
-def view_onsets(traj):
-    """gid -> first layer in which a tracked view cannot keep the grain, for the grains that have one: the grain has
+def unsupported_onsets(graph3d):
+    """gid -> first layer in which GrainGNN cannot represent the grain, for the grains that have one: the grain has
     at most two neighbours there, or it has cells there, in a valid layer, and had none in the layer below (it
     comes in or comes back)."""
-    alive = traj.alive()
+    alive = graph3d.alive()
     entered = np.zeros_like(alive)
-    entered[1:] = traj.valid[1:, None] & alive[1:] & ~alive[:-1]
-    return first_layers(traj, few_sided(traj) | entered)
+    entered[1:] = graph3d.valid[1:, None] & alive[1:] & ~alive[:-1]
+    return first_layers(graph3d, few_sided(graph3d) | entered)
 
 
-def dead_schedule(traj):
-    """gid -> first layer from which the grain counts as dead, from the Trajectory of a stack as it is: the first
+def dead_schedule(graph3d):
+    """gid -> first layer from which the grain counts as dead, from the Graph3D of a grid as it is: the first
     layer in which it has at most two neighbours or, after a layer with cells, none. n_layers for a grain that is
     never dead, 0 for one without cells in any layer."""
-    K = traj.n_layers
-    alive = traj.alive()
+    K = graph3d.n_layers
+    alive = graph3d.alive()
     seen = np.logical_or.accumulate(alive, axis=0)                 # the grain has cells in this layer or one below
-    low = first_layers(traj, few_sided(traj))
-    gap = first_layers(traj, seen & ~alive)
+    low = first_layers(graph3d, few_sided(graph3d))
+    gap = first_layers(graph3d, seen & ~alive)
     schedule = {}
-    for r, gid in enumerate(traj.gids.tolist()):
+    for r, gid in enumerate(graph3d.gids.tolist()):
         schedule[gid] = min(low.get(gid, K), gap.get(gid, K)) if seen[-1, r] else 0
     return schedule
 
@@ -99,58 +99,58 @@ def paint_dead(S, dead, periodic, wall_id=None):
     return S
 
 
-def view_field(field, schedule, wall_id=None):
-    """The stack with every grain painted out from its scheduled layer on. A layer that cannot be painted, its
-    grains being all dead, is beyond what the view represents and stays as it is.
-    Returns (Field, (K,) cells painted in each layer, (K,) bool: the layers beyond the view)."""
-    ids = np.empty_like(field.ids)
-    n_painted = np.zeros(field.nk, int)
-    beyond = np.zeros(field.nk, bool)
-    for k in range(field.nk):
+def painted_grid(grid, schedule, wall_id=None):
+    """The grid with every grain painted out from its scheduled layer on. A layer that cannot be painted, its
+    grains being all dead, stays as it is.
+    Returns (VoxelGrid, (K,) cells painted in each layer, (K,) bool: those layers)."""
+    ids = np.empty_like(grid.ids)
+    n_painted = np.zeros(grid.nk, int)
+    all_dead = np.zeros(grid.nk, bool)
+    for k in range(grid.nk):
         dead = [gid for gid, dead_from in schedule.items() if dead_from <= k]
-        painted_layer = paint_dead(field.ids[k], dead, field.periodic, wall_id)
-        beyond[k] = painted_layer is None
-        ids[k] = field.ids[k] if beyond[k] else painted_layer
-        n_painted[k] = int((ids[k] != field.ids[k]).sum())
-    return replace(field, ids=ids), n_painted, beyond
+        painted_layer = paint_dead(grid.ids[k], dead, grid.periodic, wall_id)
+        all_dead[k] = painted_layer is None
+        ids[k] = grid.ids[k] if all_dead[k] else painted_layer
+        n_painted[k] = int((ids[k] != grid.ids[k]).sum())
+    return replace(grid, ids=ids), n_painted, all_dead
 
 
-def changed_graphs(graphs, old, new, wall_id=None, **slice_kwargs):
-    """The slice graphs of Field `new`: those of Field `old` (graphs) for the layers that are the same in both,
-    the others built. graphs None: all built."""
-    if graphs is not None:
-        graphs = [graph if np.array_equal(new.ids[k], old.ids[k]) else None for k, graph in enumerate(graphs)]
-    return slice_graphs(new, wall_id, graphs, **slice_kwargs)
+def changed_graphs(graphs2d, old, new, wall_id=None, **graph2d_kwargs):
+    """The 2D graphs of VoxelGrid `new`: those of VoxelGrid `old` (graphs2d) for the layers that are the same in both,
+    the others built. graphs2d None: all built."""
+    if graphs2d is not None:
+        graphs2d = [graph if np.array_equal(new.ids[k], old.ids[k]) else None for k, graph in enumerate(graphs2d)]
+    return build_graphs2d(new, wall_id, graphs2d, **graph2d_kwargs)
 
 
-def track_view(field, raw=None, wall_id=None, rounds=MAX_ROUNDS, verbose=False, graphs=None, max_jump=None,
-               **slice_kwargs):
-    """Track the GrainGNN view of `field`. Returns a View.
-    The layers beyond the view (view_field) are tracked as they are and marked invalid.
+def remove_unsupported_grains(grid, exaca_graph=None, wall_id=None, rounds=MAX_ROUNDS, verbose=False, graphs2d=None, max_jump=None,
+               **graph2d_kwargs):
+    """Paint out the grains of `grid` that GrainGNN cannot represent and build the 3D graph of what is left. Returns a
+    RemovalResult. The layers whose grains are all dead stay as they are and are marked invalid.
 
-    raw           the Trajectory of `field` as it is, if already computed (else track_stack is run first)
-    wall_id       the id of the wall of a non-periodic stack (build_slice_graph); it never spreads into painted cells
+    exaca_graph           the Graph3D of `grid` as it is, if already computed (else build_graph3d is run first)
+    wall_id       the id of the wall of a non-periodic grid (build_graph2d); it never spreads into painted cells
     rounds        paint-and-track rounds before RuntimeError
-    verbose       track_stack prints a line per layer in every round
-    graphs        the slice graphs of `field` if already built (slice_graphs); those of unpainted layers are reused
-    max_jump, slice_kwargs    passed to track_stack, slice_kwargs also to slice_graphs
+    verbose       build_graph3d prints a line per layer in every round
+    graphs2d        the 2D graphs of `grid` if already built (build_graphs2d); those of unpainted layers are reused
+    max_jump, graph2d_kwargs    passed to build_graph3d, graph2d_kwargs also to build_graphs2d
     """
-    if raw is None:
-        graphs = graphs if graphs is not None else slice_graphs(field, wall_id, **slice_kwargs)
-        raw = track_stack(field, wall_id=wall_id, max_jump=max_jump, graphs=graphs)
-    schedule = dead_schedule(raw)
-    graphs_of = field                                          # the stack `graphs` belong to
+    if exaca_graph is None:
+        graphs2d = graphs2d if graphs2d is not None else build_graphs2d(grid, wall_id, **graph2d_kwargs)
+        exaca_graph = build_graph3d(grid, wall_id=wall_id, max_jump=max_jump, graphs2d=graphs2d)
+    schedule = dead_schedule(exaca_graph)
+    graphs2d_of = grid                                          # the grid `graphs2d` belong to
     for _ in range(rounds):
-        painted_stack, n_painted, beyond = view_field(field, schedule, wall_id)
-        graphs = changed_graphs(graphs, graphs_of, painted_stack, wall_id, **slice_kwargs)
-        graphs_of = painted_stack
-        traj = track_stack(painted_stack, wall_id=wall_id, max_jump=max_jump, verbose=verbose, graphs=graphs)
-        traj.valid[beyond] = False
-        earlier = {g: k for g, k in view_onsets(traj).items() if k < schedule.get(g, traj.n_layers)}
+        painted, n_painted, all_dead = painted_grid(grid, schedule, wall_id)
+        graphs2d = changed_graphs(graphs2d, graphs2d_of, painted, wall_id, **graph2d_kwargs)
+        graphs2d_of = painted
+        graph3d = build_graph3d(painted, wall_id=wall_id, max_jump=max_jump, verbose=verbose, graphs2d=graphs2d)
+        graph3d.valid[all_dead] = False
+        earlier = {g: k for g, k in unsupported_onsets(graph3d).items() if k < schedule.get(g, graph3d.n_layers)}
         if not earlier:                                        # the painting has left no further grain to end
-            return View(traj, painted_stack, schedule, n_painted, graphs)
+            return RemovalResult(graph3d, painted, schedule, n_painted, graphs2d)
         schedule.update(earlier)
-    raise RuntimeError('track_view: the painted stack still shows grains that the view cannot keep')
+    raise RuntimeError('remove_unsupported_grains: the painted grid still has unsupported grains')
 
 
 def end_kind(alive, dead_from):
@@ -172,21 +172,21 @@ def end_kind(alive, dead_from):
     return 'few_sides'
 
 
-def schedule_kinds(raw, schedule):
-    """Counts of the grains of the raw graph by end_kind."""
+def schedule_kinds(exaca_graph, schedule):
+    """Counts of the grains of exaca_graph by end_kind."""
     kinds = dict(few_sides=0, gap=0, came_in=0, no_cells=0, never=0)
-    alive = raw.alive()
-    for r, gid in enumerate(raw.gids.tolist()):
+    alive = exaca_graph.alive()
+    for r, gid in enumerate(exaca_graph.gids.tolist()):
         kinds[end_kind(alive[:, r], schedule[gid])] += 1
     return kinds
 
 
-def summary(raw, view):
-    """Two lines for the extraction log: how the schedule ends the grains of the raw graph, and the view."""
-    K, traj, kinds = raw.n_layers, view.traj, schedule_kinds(raw, view.schedule)
-    events = {str(kind): int(n) for kind, n in zip(*np.unique(traj.events['kind'], return_counts=True))}
-    return (f'{K} layers, {len(raw.gids)} grains; dead with two sides or fewer {kinds["few_sides"]}, '
+def summary(exaca_graph, removal):
+    """Two lines for the extraction log: how the schedule ends the grains of exaca_graph, and the 3D graph."""
+    K, graph3d, kinds = exaca_graph.n_layers, removal.graph3d, schedule_kinds(exaca_graph, removal.schedule)
+    events = {str(kind): int(n) for kind, n in zip(*np.unique(graph3d.events['kind'], return_counts=True))}
+    return (f'{K} layers, {len(exaca_graph.gids)} grains; dead with two sides or fewer {kinds["few_sides"]}, '
             f'at a gap {kinds["gap"]}, where they come in {kinds["came_in"]}; '
             f'without cells {kinds["no_cells"]}, never dead {kinds["never"]}; '
-            f'painted cells {int(view.painted.sum())} (max {int(view.painted.max())} in one layer)\n'
-            f'view {len(traj.gids)} grains, {traj.n_slots} slots, valid {int(traj.valid.sum())}/{K}, events {events}')
+            f'painted cells {int(removal.painted.sum())} (max {int(removal.painted.max())} in one layer)\n'
+            f'3D graph {len(graph3d.gids)} grains, {graph3d.n_slots} slots, valid {int(graph3d.valid.sum())}/{K}, events {events}')

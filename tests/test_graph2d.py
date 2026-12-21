@@ -2,7 +2,7 @@
 shift, a walled domain, and few grains in a periodic box. Run with pytest or `python tests/test_graph2d.py`."""
 import sys, os, functools, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from extract.graph2d import build_slice_graph, fit_lines
+from extract.graph2d import build_graph2d, fit_lines
 from extract.periodic_grid import wrap_delta, whole_boxes, image_near
 
 
@@ -20,9 +20,9 @@ def voronoi_image(n=160, seed=3, ngrains=40, periodic=True):
 
 @functools.lru_cache(None)
 def few_grains(n=120):
-    """Valid periodic slices of 4 to 12 grains: grains wider than half the box, edges longer than it."""
+    """Valid periodic layers of 4 to 12 grains: grains wider than half the box, edges longer than it."""
     images = [voronoi_image(n=n, seed=seed, ngrains=ngrains) for seed in range(6) for ngrains in (4, 6, 8, 12)]
-    return [G for G in map(build_slice_graph, images) if G.valid]
+    return [G for G in map(build_graph2d, images) if G.valid]
 
 
 def test_image_near_moves_by_whole_boxes():
@@ -63,7 +63,7 @@ def test_wide_grains_hold_their_centroid():
 
 
 def test_periodic_voronoi_is_trivalent():
-    S = voronoi_image(); G = build_slice_graph(S)
+    S = voronoi_image(); G = build_graph2d(S)
     assert G.valid, G.report
     assert G.report['junctions'] == 2 * G.report['grains'], G.report
     assert set(G.report['degree_hist']) == {3}
@@ -73,7 +73,7 @@ def test_periodic_voronoi_is_trivalent():
 def test_lens_grain_is_allowed():
     S = voronoi_image()
     # carve a lens: a thin strip of a new grain along part of the boundary between two neighbouring grains
-    G0 = build_slice_graph(S); E = max(G0.edges.values(), key=lambda e: e.length)       # longest boundary
+    G0 = build_graph2d(S); E = max(G0.edges.values(), key=lambda e: e.length)       # longest boundary
     a, b = E.pair; P = E.path[len(E.path) // 4: 3 * len(E.path) // 4]                   # middle half of that boundary
     S2 = G0.cleaned.copy(); lens_id = S2.max() + 1; H, W = S2.shape
     for x, y in P:
@@ -81,7 +81,7 @@ def test_lens_grain_is_allowed():
             for dx in (-1, 0):
                 yy, xx = (int(np.floor(y)) + dy) % H, (int(np.floor(x)) + dx) % W
                 if S2[yy, xx] in (a, b): S2[yy, xx] = lens_id
-    G = build_slice_graph(S2)
+    G = build_graph2d(S2)
     assert G.valid, G.report
     lens = G.grains[lens_id]
     assert lens.two_sided and lens.neighbours == {a, b}, (lens.neighbours, lens.two_sided)
@@ -95,7 +95,7 @@ def test_one_cell_lens_has_its_junctions_on_neighbouring_corners():
     S[:20, :20], S[:20, 20:] = 1, 2
     S[20:] = np.roll(np.where(np.arange(40) < 20, 3, 4), 10)[None]
     S[10, 20] = 5                                                                   # one cell of 2 beside 1
-    G = build_slice_graph(S)
+    G = build_graph2d(S)
     assert G.valid, G.report
     lens = G.grains[5]
     assert lens.two_sided and lens.neighbours == {1, 2} and len(lens.junctions) == 2
@@ -104,11 +104,11 @@ def test_one_cell_lens_has_its_junctions_on_neighbouring_corners():
     assert sorted(G.edges[e].length_path for e in lens.edges) == [1, 3]
 
 def test_enclosed_grain_is_allowed():
-    S = voronoi_image(); G0 = build_slice_graph(S)
+    S = voronoi_image(); G0 = build_graph2d(S)
     host = max(G0.grains.values(), key=lambda g: g.area); cx, cy = host.centroid        # paint a disk inside the largest grain
     yy, xx = np.mgrid[0:S.shape[0], 0:S.shape[1]]; disk = np.hypot(xx - cx, yy - cy) <= 2.5
     S2 = G0.cleaned.copy(); new_id = S2.max() + 1; S2[disk & (S2 == host.gid)] = new_id
-    G = build_slice_graph(S2)
+    G = build_graph2d(S2)
     assert G.valid, G.report
     assert G.report['enclosed'] == 1 and G.report['junctions'] == G0.report['junctions']
     inner = G.grains[new_id]
@@ -118,17 +118,17 @@ def test_enclosed_grain_is_allowed():
 
 
 def test_diagonal_self_contact_is_resolved():
-    S = voronoi_image().copy(); G0 = build_slice_graph(S, cleanup=False)
+    S = voronoi_image().copy(); G0 = build_graph2d(S, cleanup=False)
     J = next(iter(G0.junctions.values())); i, j = J.corner; H, W = S.shape
     a, b, c = S[i, j], S[(i + 1) % H, j], S[i, (j + 1) % W]
     S[(i + 1) % H, j] = S[i, (j + 1) % W]                                           # make one grain touch itself across the diagonal
-    G = build_slice_graph(S)
+    G = build_graph2d(S)
     assert G.valid and set(G.report['degree_hist']) == {3}, G.report
 
 
 def test_wrap_shift_invariance():
-    S = voronoi_image(); G = build_slice_graph(S); sx, sy = 37, 91
-    G2 = build_slice_graph(np.roll(np.roll(S, sy, 0), sx, 1))
+    S = voronoi_image(); G = build_graph2d(S); sx, sy = 37, 91
+    G2 = build_graph2d(np.roll(np.roll(S, sy, 0), sx, 1))
     assert G2.valid and G2.report['junctions'] == G.report['junctions'] and G2.report['edges'] == G.report['edges']
     p1 = sorted((J.triple, tuple(np.round(J.pos, 2))) for J in G.junctions.values())
     p2 = sorted((J.triple, tuple(np.round((J.pos - np.array([sx, sy])) % np.array(S.shape[::-1]), 2))) for J in G2.junctions.values())
@@ -139,7 +139,7 @@ def test_wrap_shift_invariance():
 
 def test_walled_domain_is_a_disk():
     S = voronoi_image(periodic=False)                                                # ids 1..40; 0 is the wall
-    G = build_slice_graph(S, periodic=(False, False), wall_id=0)
+    G = build_graph2d(S, periodic=(False, False), wall_id=0)
     assert G.valid, G.report
     assert G.report['euler'] == 2 and set(G.report['degree_hist']) == {3}
     assert G.report['junctions'] == 2 * (G.report['grains'] - 1)                    # trivalent planar: V = 2 (F - 2)
@@ -157,7 +157,7 @@ def noisy_image(n=30, seed=0, ids=4):
 def test_edges_run_between_the_corners_of_their_junctions():
     for S, kwargs in ((voronoi_image(), {}), (noisy_image(), dict(cleanup=False)),
                       (noisy_image(seed=1), dict(periodic=(False, True), wall_id=0, cleanup=False))):
-        G = build_slice_graph(S, **kwargs); H, W = G.shape
+        G = build_graph2d(S, **kwargs); H, W = G.shape
         assert G.valid or set(G.report['degree_hist']) != {3}
         corner_of = {J.corner: J.jid for J in G.junctions.values()}
         assert len(corner_of) == len(G.junctions), 'a corner belongs to one junction'
@@ -200,12 +200,12 @@ def refined_one_by_one(G, fit_len=8, max_shift=2.0, max_condition=1e6):
 def test_refined_positions_are_those_of_each_junction_alone():
     for S, kwargs in ((voronoi_image(), {}), (voronoi_image(periodic=False), dict(periodic=(False, False), wall_id=0)),
                       (noisy_image(), dict(cleanup=False))):
-        G = build_slice_graph(S, **kwargs); raw = build_slice_graph(S, refine=False, **kwargs)
-        want = refined_one_by_one(raw)
+        G = build_graph2d(S, **kwargs); exaca_graph = build_graph2d(S, refine=False, **kwargs)
+        want = refined_one_by_one(exaca_graph)
         assert list(G.junctions) == list(want)
         moved = sum(not np.array_equal(J.pos, J.pos_raw) for J in G.junctions.values())
         assert moved > len(G.junctions) // 2 or not G.valid
-        assert all(np.array_equal(J.pos, J.pos_raw) for J in raw.junctions.values())
+        assert all(np.array_equal(J.pos, J.pos_raw) for J in exaca_graph.junctions.values())
         d = max(np.abs(G.junctions[j].pos - want[j]).max() for j in want)
         assert d < 1e-9, d
 

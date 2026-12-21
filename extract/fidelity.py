@@ -1,7 +1,7 @@
 """How much of the cells the graph keeps: each layer's graph drawn back onto the cells and compared with them.
 
 draw_layer       the grain whose polygon covers each cell centre of one layer
-stack_fidelity   per layer, the cells and grains that the drawing loses (graph3d.FIDELITY_KEYS)
+graph_fidelity   per layer, the cells and grains that the drawing loses (graph3d.FIDELITY_KEYS)
 summary          those counts as percentages, for the extraction log
 A layer is drawn from its junction positions and its edges, taken as straight segments along their vectors.
 The edges around a grain close into its polygon; the centre of cell (i, j) is the point (x, y) = (j, i). A centre
@@ -67,27 +67,27 @@ def span_sum(shape, row, first, stop, value):
     return total.reshape(H, W + 1)[:, :W].cumsum(axis=1).astype(int)
 
 
-def layer_cycles(traj, k):
+def layer_cycles(graph3d, k):
     """The closed boundary cycles of layer k, for draw_layer: (a, b, edge, grain, cycle, boxes).
 
     a, b    (E, 2) the ends of every edge: a at its lower slot, b where its vector leads from there
     edge, grain, cycle   of every side of a closed cycle, in walk order: its edge, its grain row, its cycle
     boxes   (sides, 2) whole boxes from the first junction of the cycle to end a of the side's edge
     """
-    size, periodic = np.array(traj.shape[::-1]), np.array(traj.periodic, bool)
-    xy = np.round(traj.pos[k] * LATTICE) / LATTICE
-    e = traj.edges_of(k)
-    ends, pair, vector = traj.edge_slots[e], traj.edge_pair[e], traj.edge_vector[e]
+    size, periodic = np.array(graph3d.shape[::-1]), np.array(graph3d.periodic, bool)
+    xy = np.round(graph3d.pos[k] * LATTICE) / LATTICE
+    e = graph3d.edges_of(k)
+    ends, pair, vector = graph3d.edge_slots[e], graph3d.edge_pair[e], graph3d.edge_vector[e]
     known = np.isfinite(xy[ends]).all(axis=(1, 2))
     ends, pair, vector = ends[known], pair[known], vector[known]
-    side_grain = np.searchsorted(traj.gids, pair).clip(max=len(traj.gids) - 1)         # (E, 2) grain row on either side
-    side_grain[traj.gids[side_grain] != pair] = -1                             # the wall is not a grain
+    side_grain = np.searchsorted(graph3d.gids, pair).clip(max=len(graph3d.gids) - 1)         # (E, 2) grain row on either side
+    side_grain[graph3d.gids[side_grain] != pair] = -1                             # the wall is not a grain
     vector = np.where(ends[:, :1] > ends[:, 1:], -vector, vector)              # from the lower slot, for both sides alike
     ends = np.sort(ends, axis=1)
     a, chord = xy[ends[:, 0]], xy[ends[:, 1]] - xy[ends[:, 0]]
-    wraps = whole_boxes(vector - chord, traj.shape, periodic).astype(int)      # whole boxes to the second end along the edge
+    wraps = whole_boxes(vector - chord, graph3d.shape, periodic).astype(int)      # whole boxes to the second end along the edge
     b = a + chord + wraps * size
-    edge, grain, backwards, start = side_walks(ends, side_grain, traj.n_slots)
+    edge, grain, backwards, start = side_walks(ends, side_grain, graph3d.n_slots)
     cycle = np.repeat(np.arange(len(start)), np.diff(np.r_[start, len(edge)]))
     step = wraps[edge] * (1 - 2 * backwards)[:, None]                          # whole boxes crossed along every side, as walked
     before = np.cumsum(step, axis=0) - step                                    # and before it, over all cycles
@@ -133,45 +133,45 @@ def wrap_spans(row, first, stop, label, shape, periodic):
     return row[inside], first[inside].clip(0, W), stop[inside].clip(0, W), label[inside]
 
 
-def draw_layer(traj, k):
+def draw_layer(graph3d, k):
     """The grain id whose polygon covers each cell centre of layer k, (H, W) int32; -1 where none or several do.
 
-    (H, W) is traj.shape, padded for a walled stack. An edge runs to the periodic image of its second end that its
+    (H, W) is graph3d.shape, padded for a walled stack. An edge runs to the periodic image of its second end that its
     vector gives. A cycle that does not close, in an invalid layer or around a periodic axis, is not drawn.
     """
-    a, b, edge, grain, cycle, boxes = layer_cycles(traj, k)
-    row, first, stop, label = row_spans(a, b, edge, grain, cycle, boxes, traj.shape)
-    row, first, stop, label = wrap_spans(row, first, stop, label, traj.shape, traj.periodic)
-    cover = span_sum(traj.shape, row, first, stop, np.ones(len(row)))          # polygons over every cell centre
-    who = span_sum(traj.shape, row, first, stop, label)                        # and the sum of their labels
-    return np.r_[-1, traj.gids][np.where(cover == 1, who, 0)].astype(np.int32)
+    a, b, edge, grain, cycle, boxes = layer_cycles(graph3d, k)
+    row, first, stop, label = row_spans(a, b, edge, grain, cycle, boxes, graph3d.shape)
+    row, first, stop, label = wrap_spans(row, first, stop, label, graph3d.shape, graph3d.periodic)
+    cover = span_sum(graph3d.shape, row, first, stop, np.ones(len(row)))          # polygons over every cell centre
+    who = span_sum(graph3d.shape, row, first, stop, label)                        # and the sum of their labels
+    return np.r_[-1, graph3d.gids][np.where(cover == 1, who, 0)].astype(np.int32)
 
 
-def stack_fidelity(ids, view_ids, traj):
-    """(K, len(KEYS)) int32: per layer, the cells and grains lost between the original ids, the view and the graph.
+def graph_fidelity(ids, kept_ids, graph3d):
+    """(K, len(KEYS)) int32: per layer, the cells and grains lost between the original ids, the grid after grain removal and the graph.
 
     ids        (K, H, W) original grain ids
-    view_ids   (K, H, W) ids of the GrainGNN view, the stack `traj` was tracked on
+    kept_ids   (K, H, W) ids of the grid after grain removal, the grid `graph3d` was tracked on
     """
     H, W = ids.shape[1:]
-    pad = [(n - m) // 2 for n, m in zip(traj.shape, (H, W))]                    # walled axes are padded by one cell
-    out = np.zeros((traj.n_layers, len(KEYS)), np.int32)
-    for k in range(traj.n_layers):
-        drawn = draw_layer(traj, k)[pad[0]:pad[0] + H, pad[1]:pad[1] + W]
+    pad = [(n - m) // 2 for n, m in zip(graph3d.shape, (H, W))]                    # walled axes are padded by one cell
+    out = np.zeros((graph3d.n_layers, len(KEYS)), np.int32)
+    for k in range(graph3d.n_layers):
+        drawn = draw_layer(graph3d, k)[pad[0]:pad[0] + H, pad[1]:pad[1] + W]
         grains = np.unique(ids[k])
-        count = dict(painted=(view_ids[k] != ids[k]).sum(), lost=(drawn != ids[k]).sum(), lost_view=(drawn != view_ids[k]).sum(),
+        count = dict(painted=(kept_ids[k] != ids[k]).sum(), lost=(drawn != ids[k]).sum(), lost_view=(drawn != kept_ids[k]).sum(),
                      untiled=(drawn < 0).sum(), grains=len(grains), lost_grains=len(grains) - np.isin(grains, drawn).sum())
         out[k] = [count[key] for key in KEYS]
     return out
 
 
-def summary(fidelity, traj):
+def summary(fidelity, graph3d):
     """Two lines for the extraction log, over the valid layers: the cells that lose their id in the drawing, the
     grains left without a cell, and where the cells go."""
     count = dict(zip(KEYS, np.asarray(fidelity, float).T))
-    count['cleanup'] = traj.report[:, [REPORT_KEYS.index(key) for key in ('island_cells', 'corner_cells')]].sum(axis=1)
-    valid = np.asarray(traj.valid, bool)
-    cells = np.prod([n - 2 * (not p) for n, p in zip(traj.shape, traj.periodic[::-1])])       # per layer, unpadded
+    count['cleanup'] = graph3d.report[:, [REPORT_KEYS.index(key) for key in ('island_cells', 'corner_cells')]].sum(axis=1)
+    valid = np.asarray(graph3d.valid, bool)
+    cells = np.prod([n - 2 * (not p) for n, p in zip(graph3d.shape, graph3d.periodic[::-1])])       # per layer, unpadded
 
     def share(key):
         """The cells counted under `key` in the valid layers, as a percentage of their cells."""
@@ -180,5 +180,5 @@ def summary(fidelity, traj):
     lost_grains = 100 * count['lost_grains'][valid].sum() / max(count['grains'][valid].sum(), 1)
     over = '' if valid.all() else f', over the {valid.sum()} valid layers'
     return (f'drawn back, the graph loses {share("lost")} of the cells and {lost_grains:.2f}% of the grains{over}\n'
-            f'of the cells, {share("painted")} are painted out by the view and {share("lost_view")} differ between the view '
-            f'and the drawing (cleanup {share("cleanup")}, untiled {share("untiled")})')
+            f'of the cells, {share("painted")} are painted out with the removed grains and {share("lost_view")} are lost in the drawing '
+            f'(cleanup {share("cleanup")}, untiled {share("untiled")})')

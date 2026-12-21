@@ -1,4 +1,4 @@
-"""From a cleaned slice to junctions and traced boundaries.
+"""From a cleaned layer to junctions and traced boundaries.
 
 Corner (i, j) is the grid vertex shared by cells (i,j), (i+1,j), (i,j+1), (i+1,j+1); it sits at (x, y) = (j+0.5, i+0.5)
 and has the flat index i * W + j. A grain boundary runs along cell edges, so it is a chain of unit segments between
@@ -8,7 +8,7 @@ boundary_segments   the unit segments as a graph on corners, each carrying the p
 junction_corners    corners whose 2x2 block holds three or more distinct ids, with those ids; each is one junction
 trace_edges         walk the segment graph from junction to junction; every walk is one edge
 find_junctions      junction_corners + trace_edges
-Each works on the whole slice at once; the tables they pass on are defined first.
+Each works on the whole layer at once; the tables they pass on are defined first.
 """
 from typing import NamedTuple
 import numpy as np
@@ -19,7 +19,7 @@ from .voxel_cleanup import corner_blocks
 
 
 class SegmentGraph(NamedTuple):
-    """The unit boundary segments of a slice as half-edges on corners: every segment once from each end."""
+    """The unit boundary segments of a layer as half-edges on corners: every segment once from each end."""
     offsets: np.ndarray          # (H * W + 1,) corner c leaves the half-edges offsets[c]:offsets[c + 1]
     source: np.ndarray           # (2N,) corner a half-edge leaves
     target: np.ndarray           # (2N,) corner it reaches
@@ -28,14 +28,14 @@ class SegmentGraph(NamedTuple):
 
 
 class JunctionTable(NamedTuple):
-    """The junctions of a slice, one per junction corner; a junction id is a row."""
+    """The junctions of a layer, one per junction corner; a junction id is a row."""
     corners: np.ndarray          # (J,) flat index of the corner of each junction, in raster order
     ids: np.ndarray              # (J, 4) the distinct grain ids meeting there (sorted), filled up with -1
     pos_raw: np.ndarray          # (J, 2) (x, y) of the corner
 
 
 class EdgeTable(NamedTuple):
-    """The traced boundaries of a slice; an edge id is a row."""
+    """The traced boundaries of a layer; an edge id is a row."""
     j1: np.ndarray               # (E,) junction the walk left
     j2: np.ndarray               # (E,) junction it reached
     pair: np.ndarray             # (E, 2) the two grains the boundary separates (sorted)
@@ -183,7 +183,7 @@ def trace_edges(junctions, segments, shape, periodic):
 
 
 def find_junctions(S, periodic):
-    """Junctions and edges of a cleaned slice: (JunctionTable, EdgeTable). Every junction corner is a junction,
+    """Junctions and edges of a cleaned layer: (JunctionTable, EdgeTable). Every junction corner is a junction,
     numbered in raster order, at the corner's position."""
     corners, ids = junction_corners(corner_blocks(S, periodic))
     i, j = np.divmod(corners, S.shape[1])

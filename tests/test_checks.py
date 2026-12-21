@@ -1,39 +1,39 @@
-"""Tests for extract.checks: the checks pass on synthetic stacks and on a small ExaCA stack, catch deliberate
-corruptions of a slice graph, a trajectory and a sample, and the graph follows shifts, flips and rotations.
+"""Tests for extract.checks: the checks pass on synthetic grids and on a small ExaCA grid, catch deliberate
+corruptions of a 2D graph, a 3D graph and a sample, and the graph follows shifts, flips and rotations.
 tests/data/exaca_48x48x60.npz: the grain ids of a directional ExaCA run (external/ExaCA) and, as `input`, the input
 file that reproduces it.
 Run with pytest or `python tests/test_checks.py`."""
 import sys, os, copy, functools, collections, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_graph3d import voronoi_image, seeds, shrinking_stack, moving_seeds_stack, few_grains_stack
+from test_graph3d import voronoi_image, seeds, shrinking_grid, moving_seeds_grid, few_grains_grid
 from test_graph2d import voronoi_image as walled_image
-from extract.voxel_grid import Field
-from extract.graph2d import build_slice_graph
-from extract.graph3d import track_stack
+from extract.voxel_grid import VoxelGrid
+from extract.graph2d import build_graph2d
+from extract.graph3d import build_graph3d
 from extract.graph3d import REPORT_KEYS
-from extract.grain_removal import track_view
+from extract.grain_removal import remove_unsupported_grains
 from extract.periodic_grid import wrap_delta
 from extract.samples import build_samples, EDGE_TYPES, Z_RANGE_UM
 from extract.voxel_cleanup import remove_islands, split_bad_corners
-from extract.checks import check_slice, check_trajectory, check_samples, MAX_SHIFT
+from extract.checks import check_graph2d, check_graph3d, check_samples, MAX_SHIFT
 
 PUSH, PULL, CONNECT = EDGE_TYPES
-K0 = 30                                                   # the layer of the ExaCA stack that is corrupted
+K0 = 30                                                   # the layer of the ExaCA grid that is corrupted
 
 
 def extract(ids, cell=1.0, dz=1.0, span=3):
-    """(raw, view, view ids, samples of the view) of a stack."""
-    field = Field(ids=np.ascontiguousarray(ids), cell=cell, dz=dz)
-    raw = track_stack(field)
-    view, vfield, *_ = track_view(field, raw=raw)
-    samples = build_samples(view, 2.0, 1.0, span=span)
-    return raw, view, vfield.ids, samples
+    """(exaca_graph, graph3d, ids after grain removal, samples) of a stack."""
+    grid = VoxelGrid(ids=np.ascontiguousarray(ids), cell=cell, dz=dz)
+    exaca_graph = build_graph3d(grid)
+    graph3d, kept, *_ = remove_unsupported_grains(grid, exaca_graph=exaca_graph)
+    samples = build_samples(graph3d, 2.0, 1.0, span=span)
+    return exaca_graph, graph3d, kept.ids, samples
 
 
 @functools.lru_cache(None)
 def exaca():
-    """(ids, raw, view, view ids, samples) of the ExaCA stack."""
+    """(ids, exaca_graph, graph3d, ids after grain removal, samples) of the ExaCA stack."""
     with np.load(os.path.join(os.path.dirname(__file__), 'data', 'exaca_48x48x60.npz')) as data:
         ids, cell, dz = data['ids'].astype(np.int32), float(data['cell']), float(data['dz'])
     return (ids, *extract(ids, cell, dz))
@@ -48,74 +48,74 @@ def has(violations, kind):
     return any(line.startswith(kind + ': ') for line in violations)
 
 
-def all_valid(ids, raw, view, view_ids, samples):
-    assert check_trajectory(raw, view=False) == []
-    assert check_trajectory(view) == []
-    assert samples and check_samples(samples, view) == []
-    assert check_samples(build_samples(raw, 2.0, 1.0, span=2), raw) == []
-    for stack in (ids, view_ids):
-        for S in stack:
-            assert check_slice(build_slice_graph(S)) == []
+def all_valid(ids, exaca_graph, graph3d, kept_ids, samples):
+    assert check_graph3d(exaca_graph, supported=False) == []
+    assert check_graph3d(graph3d) == []
+    assert samples and check_samples(samples, graph3d) == []
+    assert check_samples(build_samples(exaca_graph, 2.0, 1.0, span=2), exaca_graph) == []
+    for grid in (ids, kept_ids):
+        for S in grid:
+            assert check_graph2d(build_graph2d(S)) == []
 
 
 def test_synthetic_stacks_are_valid():
     S = voronoi_image(seeds())
-    for ids in (np.stack([S] * 5), shrinking_stack()[0], moving_seeds_stack(0.5), moving_seeds_stack(1.5)):
+    for ids in (np.stack([S] * 5), shrinking_grid()[0], moving_seeds_grid(0.5), moving_seeds_grid(1.5)):
         all_valid(ids, *extract(ids))
 
 
 def test_few_grains_are_valid():
     for seed in (8, 11):                                  # edges longer than half the box; with switches
-        ids = few_grains_stack(seed)
-        raw, view, view_ids, samples = extract(ids, span=2)
-        assert view.valid.all() and (np.abs(view.edge_vector).max(1) > ids.shape[1] / 2).any()
-        all_valid(ids, raw, view, view_ids, samples)
-    assert len(view.events_of('switch')) and any((s.target_dicts['edge_event'] == 1).any() for s in samples)
+        ids = few_grains_grid(seed)
+        exaca_graph, graph3d, kept_ids, samples = extract(ids, span=2)
+        assert graph3d.valid.all() and (np.abs(graph3d.edge_vector).max(1) > ids.shape[1] / 2).any()
+        all_valid(ids, exaca_graph, graph3d, kept_ids, samples)
+    assert len(graph3d.events_of('switch')) and any((s.target_dicts['edge_event'] == 1).any() for s in samples)
 
 
 def test_exaca_stack_is_valid():
-    ids, raw, view, view_ids, samples = exaca()
-    all_valid(ids, raw, view, view_ids, samples)
-    assert check_samples(samples, view, z_range_um=Z_RANGE_UM) == []
-    assert {'eliminate', 'switch', 'two_sided', 'enclosed', 'appear'} <= set(raw.events['kind'])
-    assert set(view.events['kind']) == {'eliminate', 'switch'} and raw.valid.all() and view.valid.all()
-    report = dict(zip(REPORT_KEYS, raw.report.sum(0)))
+    ids, exaca_graph, graph3d, kept_ids, samples = exaca()
+    all_valid(ids, exaca_graph, graph3d, kept_ids, samples)
+    assert check_samples(samples, graph3d, z_range_um=Z_RANGE_UM) == []
+    assert {'eliminate', 'switch', 'two_sided', 'enclosed', 'appear'} <= set(exaca_graph.events['kind'])
+    assert set(graph3d.events['kind']) == {'eliminate', 'switch'} and exaca_graph.valid.all() and graph3d.valid.all()
+    report = dict(zip(REPORT_KEYS, exaca_graph.report.sum(0)))
     assert report['island_cells'] and report['corner_cells'], 'the cleanup is exercised'
-    assert has(check_trajectory(raw), 'view: grain with fewer than three sides')
-    assert has(check_trajectory(raw), 'view: grain present after being absent')
+    assert has(check_graph3d(exaca_graph), 'unsupported: grain with fewer than three sides')
+    assert has(check_graph3d(exaca_graph), 'unsupported: grain present after being absent')
 
 
 def test_walled_stack_is_valid():
     S = walled_image(periodic=False)                      # ids from 1; 0 is the wall
     for periodic in ((False, False), (False, True), (True, False)):
-        assert check_slice(build_slice_graph(S, periodic=periodic, wall_id=0)) == [], periodic
-        traj = track_stack(Field(ids=np.stack([S] * 3), cell=1.0, dz=1.0, periodic=periodic), wall_id=0)
-        assert traj.valid.all() and check_trajectory(traj, view=False) == [], periodic
+        assert check_graph2d(build_graph2d(S, periodic=periodic, wall_id=0)) == [], periodic
+        graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), cell=1.0, dz=1.0, periodic=periodic), wall_id=0)
+        assert graph3d.valid.all() and check_graph3d(graph3d, supported=False) == [], periodic
 
 
 def test_grains_without_junctions_are_valid():
     S = stripes()
     S[30:33, 3:6] = 5                                     # a grain inside one of them
-    graph = build_slice_graph(S)
-    assert graph.valid and not graph.junctions and check_slice(graph) == []
-    traj = track_stack(Field(ids=np.stack([S] * 3), cell=1.0, dz=1.0))
-    assert check_trajectory(traj, view=False) == []
-    assert check_samples(build_samples(traj, 2.0, 1.0, span=1), traj) == []
+    graph = build_graph2d(S)
+    assert graph.valid and not graph.junctions and check_graph2d(graph) == []
+    graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), cell=1.0, dz=1.0))
+    assert check_graph3d(graph3d, supported=False) == []
+    assert check_samples(build_samples(graph3d, 2.0, 1.0, span=1), graph3d) == []
     graph.grains[5].centroid = graph.grains[5].centroid + 1
-    assert has(check_slice(graph), 'grain centroid differs from its cells')
+    assert has(check_graph2d(graph), 'grain centroid differs from its cells')
 
 
 def test_wrapping_grain_is_reported_and_its_layers_are_invalid():
     S = stripes()
     S[10:20] = 1                                          # a band that wraps the box in x: its boundary is two loops
-    graph = build_slice_graph(S)
-    found = check_slice(graph)
+    graph = build_graph2d(S)
+    found = check_graph2d(graph)
     assert not graph.valid and len(found) == 3
     assert has(found, 'grain boundary not one closed cycle') and has(found, 'Euler count') and has(found, 'marked invalid')
-    traj = track_stack(Field(ids=np.stack([S] * 3), cell=1.0, dz=1.0))
-    assert not traj.valid.any() and check_trajectory(traj) == []
-    traj.valid[:] = True
-    found = check_trajectory(traj)
+    graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), cell=1.0, dz=1.0))
+    assert not graph3d.valid.any() and check_graph3d(graph3d) == []
+    graph3d.valid[:] = True
+    found = check_graph3d(graph3d)
     assert has(found, 'grain boundary not one closed cycle') and has(found, 'Euler count')
 
 
@@ -185,11 +185,11 @@ def fake_event(t, kind, k, grain):
 
 
 def test_trajectory_corruptions_are_caught():
-    raw = copy.deepcopy(exaca()[1])
-    assert check_trajectory(raw, view=False) == []
-    W = raw.shape[1]
-    e0, j0, j1, g0 = int(raw.edge_offsets[K0]), occupied(raw), lasting(raw), present(raw)
-    first_switch = int(np.flatnonzero(raw.events['kind'] == 'switch')[0])
+    exaca_graph = copy.deepcopy(exaca()[1])
+    assert check_graph3d(exaca_graph, supported=False) == []
+    W = exaca_graph.shape[1]
+    e0, j0, j1, g0 = int(exaca_graph.edge_offsets[K0]), occupied(exaca_graph), lasting(exaca_graph), present(exaca_graph)
+    first_switch = int(np.flatnonzero(exaca_graph.events['kind'] == 'switch')[0])
     cases = [
         ('array shapes', lambda t: setattr(t, 'area', t.area[:, :-1])),
         ('empty slot with a triple or a position', lambda t: put(t.pos, empty(t), 1.0)),
@@ -197,7 +197,7 @@ def test_trajectory_corruptions_are_caught():
         ('junction of an id that is no grain', lambda t: put(t.triple, (K0, j0, 2), 10 ** 6)),
         ('junction of a grain without cells',
          lambda t: put(t.triple, (K0, j0), sorted([*t.triple[K0, j0, :2].tolist(), int(t.gids[absent(t)])]))),
-        ('junction position outside the slice', lambda t: put(t.pos, (K0, j0, 0), -3.0)),
+        ('junction position outside the layer', lambda t: put(t.pos, (K0, j0, 0), -3.0)),
         ('junction position far from its corner', lambda t: put(t.pos, (K0, j0), (t.pos_raw[K0, j0] + 3) % W)),
         ('track id twice in a layer', lambda t: put(t.track, (K0, occupied(t, n=1)), t.track[K0, j0])),
         ('track not in one slot over consecutive layers', lambda t: put(t.track, (K0, j1), t.track.max() + 1)),
@@ -213,9 +213,9 @@ def test_trajectory_corruptions_are_caught():
         (('junction degree not 3', 'Euler count', 'report edges differs from the arrays'), lambda t: drop_edge(t, e0)),
         ('junction without one edge per pair of its grains', lambda t: put(t.edge_pair, lens_edge(t)[0], lens_edge(t)[1])),
         ('layer marked invalid with a sound network', lambda t: put(t.valid, K0, False)),
-        ('grain areas do not fill the slice', lambda t: put(t.area, (K0, g0), t.area[K0, g0] + 1)),
+        ('grain areas do not fill the layer', lambda t: put(t.area, (K0, g0), t.area[K0, g0] + 1)),
         ('absent grain with sides or a centroid', lambda t: put(t.n_sides, (K0, absent(t)), 3)),
-        ('grain centroid outside the slice', lambda t: put(t.centroid, (K0, g0), np.nan)),
+        ('grain centroid outside the layer', lambda t: put(t.centroid, (K0, g0), np.nan)),
         ('side count differs from the neighbours across the edges', lambda t: put(t.n_sides, (K0, g0), t.n_sides[K0, g0] - 1)),
         ('grain centroid differs from its junctions', lambda t: put(t.centroid, (K0, g0), (t.centroid[K0, g0] + 3) % W)),
         ('report junctions differs from the arrays', lambda t: put(t.report, (K0, 0), t.report[K0, 0] + 1)),
@@ -224,57 +224,57 @@ def test_trajectory_corruptions_are_caught():
         (('switch event missing', 'switch event unfounded'), lambda t: put(t.events['pair_new'], first_switch, (0, 0))),
         ('appear event unfounded', lambda t: fake_event(t, 'appear', 5, int(t.gids[0]))),
     ]
-    caught(lambda t: check_trajectory(t, view=False), lambda: copy.deepcopy(raw), cases)
+    caught(lambda t: check_graph3d(t, supported=False), lambda: copy.deepcopy(exaca_graph), cases)
 
 
 def test_sample_corruptions_are_caught():
-    _, _, view, _, samples = exaca()
-    G, J = len(view.gids), view.n_slots
+    _, _, graph3d, _, samples = exaca()
+    G, J = len(graph3d.gids), graph3d.n_slots
     base = samples[4]                                      # with a history layer
     k = base.physical_params['height']
-    j = occupied(view, k)
-    assert k >= base.span and check_samples([samples[0], base], view) == []
+    j = occupied(graph3d, k)
+    assert k >= base.span and check_samples([samples[0], base], graph3d) == []
     cases = [
-        ('sample without a layer of the stack', lambda s: put(s.physical_params, 'height', -1)),
+        ('sample without a layer of the grid', lambda s: put(s.physical_params, 'height', -1)),
         ('sample span or target scaling', lambda s: setattr(s, 'span', 0)),
         ('sample feature names', lambda s: put(s.features['joint'], 0, 'u')),
         ('sample array shapes', lambda s: put(s.feature_dicts, 'joint', s.feature_dicts['joint'][:-1])),
         ('sample edge index outside the nodes', lambda s: put(s.edge_index_dicts[CONNECT], (0, 0), J)),
         ('sample layout incomplete', lambda s: s.mask.pop('edge')),
-        ('sample layers outside the stack', lambda s: setattr(s, 'span', 10 ** 3)),
+        ('sample layers outside the grid', lambda s: setattr(s, 'span', 10 ** 3)),
         ('value not finite', lambda s: put(s.target_dicts['joint'], (0, 0), np.nan)),
         ('height or run parameter differs between rows', lambda s: put(s.feature_dicts['joint'], (0, 3), 7.0)),
         ('z or span feature differs from the layer and the span',
          lambda s: [put(s.feature_dicts[n], (slice(None), 2), 0.5) for n in ('grain', 'joint')]),
         ('run parameter differs between samples', lambda s: put(s.feature_dicts['joint'], (slice(None), 3), 7.0)),
-        ('grain features differ from the trajectory', lambda s: put(s.feature_dicts['grain'], (0, 3), 0.5)),
-        ('grain target differs from the trajectory', lambda s: put(s.target_dicts['grain'], (0, 0), 0.5)),
-        ('grain event differs from the trajectory',
+        ('grain features differ from the 3D graph', lambda s: put(s.feature_dicts['grain'], (0, 3), 0.5)),
+        ('grain target differs from the 3D graph', lambda s: put(s.target_dicts['grain'], (0, 0), 0.5)),
+        ('grain event differs from the 3D graph',
          lambda s: put(s.target_dicts['grain_event'], 0, 1 - s.target_dicts['grain_event'][0])),
-        ('grain mask differs from the trajectory', lambda s: put(s.mask['grain'], (0, 0), 1 - s.mask['grain'][0, 0])),
-        ('junction position differs from the trajectory', lambda s: put(s.feature_dicts['joint'], (j, 0), 0.5)),
-        ('junction history differs from the trajectory', lambda s: put(s.feature_dicts['joint'], (j, -1), 0.5)),
-        ('junction target differs from the trajectory', lambda s: put(s.target_dicts['joint'], (j, 0), 0.5)),
-        ('junction mask differs from the trajectory', lambda s: put(s.mask['joint'], (j, 0), 1 - s.mask['joint'][j, 0])),
-        (('edges differ from the trajectory', 'edge list differs from the edges'),
+        ('grain mask differs from the 3D graph', lambda s: put(s.mask['grain'], (0, 0), 1 - s.mask['grain'][0, 0])),
+        ('junction position differs from the 3D graph', lambda s: put(s.feature_dicts['joint'], (j, 0), 0.5)),
+        ('junction history differs from the 3D graph', lambda s: put(s.feature_dicts['joint'], (j, -1), 0.5)),
+        ('junction target differs from the 3D graph', lambda s: put(s.target_dicts['joint'], (j, 0), 0.5)),
+        ('junction mask differs from the 3D graph', lambda s: put(s.mask['joint'], (j, 0), 1 - s.mask['joint'][j, 0])),
+        (('edges differ from the 3D graph', 'edge list differs from the edges'),
          lambda s: put(s.edge_index_dicts[CONNECT], (slice(None), [0, 1]), s.edge_index_dicts[CONNECT][:, [1, 0]])),
-        ('edge length differs from the trajectory', lambda s: put(s.edge_weight_dicts[CONNECT], (0, 0), 0.9)),
-        ('edge event differs from the trajectory',
+        ('edge length differs from the 3D graph', lambda s: put(s.edge_weight_dicts[CONNECT], (0, 0), 0.9)),
+        ('edge event differs from the 3D graph',
          lambda s: put(s.target_dicts['edge_event'], 0, 1 if s.target_dicts['edge_event'][0] == 0 else 0)),
-        ('edge target differs from the trajectory', lambda s: put(s.target_dicts['edge'], 0, 0.9)),
-        (('edge mask differs from the trajectory', 'edge mask differs from the edge event'),
+        ('edge target differs from the 3D graph', lambda s: put(s.target_dicts['edge'], 0, 0.9)),
+        (('edge mask differs from the 3D graph', 'edge mask differs from the edge event'),
          lambda s: put(s.mask['edge'], 0, 1 - s.mask['edge'][0])),
         ('edge list differs from the edges', lambda s: put(s.edges, 0, [0, 0])),
         ('push edges are not the three grains of every junction',
          lambda s: put(s.edge_index_dicts[PUSH], (0, 0), (s.edge_index_dicts[PUSH][0, 0] + 1) % G)),
-        ('push weight differs from the trajectory', lambda s: put(s.edge_weight_dicts[PUSH], (0, 0), 0.9)),
+        ('push weight differs from the 3D graph', lambda s: put(s.edge_weight_dicts[PUSH], (0, 0), 0.9)),
         ('pull edges are not the push edges reversed',
          lambda s: put(s.edge_index_dicts[PULL], (slice(None), 0), s.edge_index_dicts[PULL][:, 1])),
-        ('vertex2joint differs from the trajectory', lambda s: s.vertex2joint.popitem()),
-        ('gids differ from the trajectory', lambda s: setattr(s, 'gids', s.gids[::-1])),
+        ('vertex2joint differs from the 3D graph', lambda s: s.vertex2joint.popitem()),
+        ('gids differ from the 3D graph', lambda s: setattr(s, 'gids', s.gids[::-1])),
     ]
-    caught(lambda s: check_samples([samples[0], s], view), lambda: copy.deepcopy(base), cases)
-    stale = copy.deepcopy(view)
+    caught(lambda s: check_samples([samples[0], s], graph3d), lambda: copy.deepcopy(base), cases)
+    stale = copy.deepcopy(graph3d)
     stale.valid[k] = False
     assert has(check_samples([base], stale), 'sample at an invalid layer')
 
@@ -303,10 +303,10 @@ def checkerboard(graph, corner):
 
 
 def test_slice_corruptions_are_caught():
-    ids, raw = exaca()[:2]
-    k = int(np.flatnonzero(raw.report[:, REPORT_KEYS.index('lenses')] > 0)[0])
-    graph = build_slice_graph(ids[k])
-    assert graph.valid and check_slice(graph) == []
+    ids, exaca_graph = exaca()[:2]
+    k = int(np.flatnonzero(exaca_graph.report[:, REPORT_KEYS.index('lenses')] > 0)[0])
+    graph = build_graph2d(ids[k])
+    assert graph.valid and check_graph2d(graph) == []
     jid = next(j.jid for j in graph.junctions.values() if 3 < j.corner[0] < 40 and 3 < j.corner[1] < 40)
     eid = next(e.eid for e in graph.edges.values() if len(e.path) >= 4 and e.j1 != jid != e.j2)
     lens = next(g for g in graph.grains.values() if g.two_sided and len(g.junctions) == 2)
@@ -321,7 +321,7 @@ def test_slice_corruptions_are_caught():
         ('junction corner where its grains do not meet',
          lambda g: setattr(J(g), 'corner', (J(g).corner[0] + 2, J(g).corner[1] + 2))),
         ('junction not at its corner', lambda g: setattr(J(g), 'pos_raw', J(g).pos_raw + 0.5)),
-        ('junction position outside the slice', lambda g: setattr(J(g), 'pos', np.full(2, np.nan))),
+        ('junction position outside the layer', lambda g: setattr(J(g), 'pos', np.full(2, np.nan))),
         ('junction position far from its corner', lambda g: setattr(J(g), 'pos', J(g).pos_raw + 3)),
         (('junction degree not 3', 'edge missing at its junction'), lambda g: J(g).edges.pop()),
         ('junction without one edge per pair of its grains',
@@ -355,13 +355,13 @@ def test_slice_corruptions_are_caught():
         ('report lenses differs from the graph', lambda g: g.report.update(lenses=0)),
         ('marked invalid', lambda g: setattr(g, 'valid', False)),
     ]
-    caught(check_slice, lambda: copy.deepcopy(graph), cases)
+    caught(check_graph2d, lambda: copy.deepcopy(graph), cases)
 
 
 # ---------------------------------------------------------------------------------------------------- symmetry
 
 def transforms(H, W):
-    """name -> (transform of a stack, where it takes a point (x, y))."""
+    """name -> (transform of a grid, where it takes a point (x, y))."""
     return {'shift': (lambda a: np.roll(a, (5, 17), (1, 2)), lambda p: (p + [17, 5]) % [W, H]),
             'flip x': (lambda a: a[:, :, ::-1], lambda p: (p * [-1, 1] + [W - 1, 0]) % [W, H]),
             'flip y': (lambda a: a[:, ::-1], lambda p: (p * [1, -1] + [0, H - 1]) % [W, H]),
@@ -370,7 +370,7 @@ def transforms(H, W):
 
 
 def differences(A, B, move):
-    """What differs between trajectory B and trajectory A with its points moved: counts by kind (layers for
+    """What differs between 3D graph B and 3D graph A with its points moved: counts by kind (layers for
     triples and edges, junctions for moved and tracks), and the largest distance between matched junctions."""
     H, W = B.shape
     d = collections.Counter(valid=int((A.valid != B.valid).sum()), area=int((A.area != B.area).sum()),
@@ -400,26 +400,26 @@ def differences(A, B, move):
 
 
 def test_graph_follows_shift_flip_and_rotation():
-    ids = moving_seeds_stack(0.5)
-    raw, view = extract(ids)[:2]
+    ids = moving_seeds_grid(0.5)
+    exaca_graph, graph3d = extract(ids)[:2]
     for T, move in transforms(*ids.shape[1:]).values():
-        raw_t, view_t = extract(T(ids))[:2]
-        for a, b in ((raw, raw_t), (view, view_t)):
+        exaca_graph_t, graph3d_t = extract(T(ids))[:2]
+        for a, b in ((exaca_graph, exaca_graph_t), (graph3d, graph3d_t)):
             assert differences(a, b, move)[0] == {}
 
 
 def test_exaca_graph_follows_the_stack_once_cleaned():
-    """The cleanup breaks its ties in raster order, so only a cleaned stack is followed; then the network and the
+    """The cleanup breaks its ties in raster order, so only a cleaned grid is followed; then the network and the
     events are the same, and so are the positions except where a line fit has no direction."""
     periodic = (True, True)
     lower = exaca()[0][:30]
     ids = np.stack([split_bad_corners(remove_islands(S, periodic)[0], periodic)[0] for S in lower])
-    raw, view, view_ids = extract(ids)[:3]
+    exaca_graph, graph3d, kept_ids = extract(ids)[:3]
     for name in ('shift', 'flip y', 'rot90'):
         T, move = transforms(*ids.shape[1:])[name]
-        raw_t, view_t, view_ids_t = extract(T(ids))[:3]
-        assert (T(view_ids) == view_ids_t).all()
-        for a, b in ((raw, raw_t), (view, view_t)):
+        exaca_graph_t, graph3d_t, kept_ids_t = extract(T(ids))[:3]
+        assert (T(kept_ids) == kept_ids_t).all()
+        for a, b in ((exaca_graph, exaca_graph_t), (graph3d, graph3d_t)):
             d, worst = differences(a, b, move)
             moved = d.pop('moved', 0)
             d.pop('tracks', 0)                             # which junction of a switch keeps the slot: distance ties
