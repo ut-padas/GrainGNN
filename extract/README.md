@@ -67,8 +67,8 @@ with the dataset, holds its features and scaling.
 
 | | |
 |---|---|
-| fidelity | the graph drawn back onto the cells: the cells and grains that lose their id, in the 3D graph (`Graph3D.fidelity`) and the extraction log |
-| `--check` | 2D graphs, 3D graph and samples verified against the cells and each other (`extract.checks`) |
+| fidelity | the graph drawn back onto the voxels: the voxels and grains that lose their id, in the 3D graph (`Graph3D.fidelity`) and the extraction log |
+| `--check` | 2D graphs, 3D graph and samples verified against the voxels and each other (`extract.checks`) |
 | `Graph3D.valid` | False for a layer that is not a GrainGNN graph; such layers give no samples |
 
 ```sh

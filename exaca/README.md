@@ -36,7 +36,7 @@ One value fixes a parameter, two give a log-uniform range; `--grid` takes lists 
 (`--repeats` per combination). Writes `out/<name>/input.json` (output `<name>.vtk`), `out/directory.csv`,
 `out/tasks.txt` (longest run first) and `out/make_runs.json`; `python exaca/make_runs.py -h` for the options.
 
-One job simulates each run and extracts its run graph, `out/<name>/<name>.npz`; existing VTKs and run graphs are skipped.
+One job simulates each run and extracts its 3D graph, `out/<name>/<name>.npz`; existing VTKs and 3D graphs are skipped.
 Vista CPU node (Horizon: the modules above, `-p gpu-dev`, account in capitals):
 
 ```
@@ -56,9 +56,9 @@ Several nodes: a job array (`#SBATCH --array=0-3`). Then the dataset, with the f
 python -m extract.dataset $(sed 's|.*|out/&/&.npz|' out/tasks.txt) dataset_exaca.pkl --features G,V,epsilon
 ```
 
-Other features or scalings: build the dataset again from the same run graphs (`extract/README.md`).
+Other features or scalings: build the dataset again from the same 3D graphs (`extract/README.md`).
 
-`out/directory.csv` records the campaign. Selected runs: list their run graphs in a file.
+`out/directory.csv` records the campaign. Selected runs: list their 3D graphs in a file.
 
 ```
 awk -F, 'NR > 1 && $4 < 2e6 {print "out/" $1 "/" $1 ".npz"}' out/directory.csv > lowG.txt          # G < 2 K/um
