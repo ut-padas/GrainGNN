@@ -15,8 +15,8 @@ from scipy.interpolate import griddata
 from extract.exaca_reader import read_vtk, exaca_theta, exaca_run, read_directory
 from extract.features import parse_names, as_features, feature_values, load_spec
 from extract.samples import joint_features
-from extract.stack_tracking import track_stack
-from extract.graingnn_view import track_view
+from extract.graph3d import track_stack
+from extract.grain_removal import track_view
 from graph_trajectory import graph_trajectory
 
 # the legacy test geometry

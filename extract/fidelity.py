@@ -1,7 +1,7 @@
 """How much of the cells the graph keeps: each layer's graph drawn back onto the cells and compared with them.
 
 draw_layer       the grain whose polygon covers each cell centre of one layer
-stack_fidelity   per layer, the cells and grains that the drawing loses (trajectory.FIDELITY_KEYS)
+stack_fidelity   per layer, the cells and grains that the drawing loses (graph3d.FIDELITY_KEYS)
 summary          those counts as percentages, for the extraction log
 A layer is drawn from its junction positions and its edges, taken as straight segments along their vectors.
 The edges around a grain close into its polygon; the centre of cell (i, j) is the point (x, y) = (j, i). A centre
@@ -10,7 +10,7 @@ polygons of an edge compute its crossings alike, so polygons that share their ed
 """
 import numpy as np
 from .periodic_grid import whole_boxes, ranges
-from .trajectory import REPORT_KEYS, FIDELITY_KEYS as KEYS
+from .graph3d import REPORT_KEYS, FIDELITY_KEYS as KEYS
 
 LATTICE = 2.0 ** 20      # positions are rounded to 1 / LATTICE of a cell, which keeps whole-box shifts exact
 

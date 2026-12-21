@@ -16,10 +16,9 @@ elimination of the grain is seen at the layer of its onset, with the number of s
 from dataclasses import replace
 from typing import NamedTuple
 import numpy as np
-from .grain_field import Field
+from .voxel_grid import Field
 from .periodic_grid import neighbour_cells, SIDES
-from .stack_tracking import slice_graphs, track_stack
-from .trajectory import Trajectory
+from .graph3d import Trajectory, slice_graphs, track_stack
 
 MAX_ROUNDS = 4          # paint-and-track rounds of track_view before it gives up
 

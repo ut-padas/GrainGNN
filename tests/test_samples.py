@@ -3,10 +3,10 @@ Run with pytest or `python tests/test_samples.py`."""
 import sys, os, types, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_stack_tracking import voronoi_image, seeds, moving_seeds_stack, few_grains_stack
-from extract.grain_field import Field
-from extract.stack_tracking import track_stack
-from extract.trajectory import EVENT_DTYPE
+from test_graph3d import voronoi_image, seeds, moving_seeds_stack, few_grains_stack
+from extract.voxel_grid import Field
+from extract.graph3d import track_stack
+from extract.graph3d import EVENT_DTYPE
 from extract.features import fit_features
 from extract.samples import build_samples, calibrate_span, span_choices, summary, SCALING, Z_RANGE_UM
 

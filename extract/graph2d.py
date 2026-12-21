@@ -1,7 +1,7 @@
 """The slice graph: the grain-boundary network of a 2D grain-id image.
 
 build_slice_graph(S) runs, in order:
-  cleanup      slice_cleanup.remove_islands and slice_cleanup.split_bad_corners (reported, never silent)
+  cleanup      voxel_cleanup.remove_islands and voxel_cleanup.split_bad_corners (reported, never silent)
   junctions    boundary_tracing.find_junctions: one junction per junction corner, traced edges
   positions    refine_junctions: intersect lines fitted to the start of the incident boundary paths
   grains       build_grains: polygon cycle, area (cells), centroid (mean of junction positions), neighbours
@@ -13,16 +13,68 @@ Two-sided grains (lenses, two junctions joined by two edges) and enclosed grains
 legal states of a shrinking grain and are reported, not rejected.
 """
 from collections import defaultdict, Counter
+from dataclasses import dataclass
 from typing import NamedTuple
 import numpy as np
 from .periodic_grid import roll, wrap_delta, image_near, offset
-from .slice_cleanup import remove_islands, split_bad_corners
+from .voxel_cleanup import remove_islands, split_bad_corners
 from .boundary_tracing import find_junctions
-from .network_types import Junction, Edge, Grain, SliceGraph
 
 FIT_LEN = 8             # corners of a path fitted at each of its ends
 MAX_SHIFT = 2.0         # cells a junction may move from its corner
 MAX_CONDITION = 1e6     # condition number above which the fitted lines of a junction count as parallel
+
+
+@dataclass
+class Junction:
+    """A grid corner where three grains meet."""
+    jid: int
+    triple: tuple                # the grain ids meeting here (sorted): three; four at a corner of four ids without cleanup
+    pos: np.ndarray              # (x, y), refined by the line fit
+    pos_raw: np.ndarray          # (x, y) of the corner
+    corner: tuple                # the grid corner (i, j)
+    edges: list                  # ids of its edges, ascending; an edge from the junction to itself twice
+
+
+@dataclass
+class Edge:
+    """One grain boundary between two junctions. Two junctions may share several edges (a lens grain).
+    vector and length go to the periodic image of j2 that the path reaches, the nearest one or not."""
+    eid: int
+    j1: int
+    j2: int
+    pair: tuple                  # the two grains this boundary separates (sorted)
+    path: np.ndarray             # corner points (x, y) along the boundary, j1 -> j2, unwrapped relative to j1
+    vector: tuple                # (x, y) from the position of j1 to that of j2
+    length_path: float           # along the pixel boundary (cells)
+    length: float                # of the chord between the raw positions of j1 and j2 (cells); not |vector|
+
+
+@dataclass
+class Grain:
+    """One grain of the slice as a polygon: junctions and edges in cyclic order, pixel area and centroid."""
+    gid: int
+    area: int                    # cells
+    centroid: np.ndarray         # (x, y), mean of its junction positions, unwrapped along the edges of the polygon;
+                                 # of its cells for a grain without junctions
+    neighbours: set              # grain ids sharing an edge (the wall id included when walled)
+    junctions: list              # cyclic order around the polygon
+    edges: list                  # cyclic order around the polygon
+    two_sided: bool              # exactly two neighbours: a lens grain
+
+
+@dataclass
+class SliceGraph:
+    """The slice graph: the network of one slice, as returned by build_slice_graph."""
+    shape: tuple                 # (H, W) of `cleaned`, padded by one cell on each walled axis
+    periodic: tuple              # (x, y)
+    junctions: dict              # jid -> Junction
+    edges: dict                  # eid -> Edge
+    grains: dict                 # gid -> Grain (the wall is not a grain)
+    valid: bool                  # every junction of degree 3, every polygon closed, Euler count (graph2d.validate)
+    report: dict                 # counts of the cleanup and of graph2d.validate; graph3d.REPORT_KEYS are those
+                                 # kept per layer
+    cleaned: np.ndarray          # the image after cleanup, in the coordinates of all positions
 
 
 def sum_in_order(a):

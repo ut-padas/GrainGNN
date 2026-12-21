@@ -6,13 +6,13 @@ from collections import defaultdict
 import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_stack_tracking import voronoi_image, seeds, shrinking_stack, moving_seeds_stack, few_grains_stack
-from test_slice_graph import voronoi_image as seeded_voronoi
-from extract.grain_field import Field
+from test_graph3d import voronoi_image, seeds, shrinking_stack, moving_seeds_stack, few_grains_stack
+from test_graph2d import voronoi_image as seeded_voronoi
+from extract.voxel_grid import Field
 from extract.periodic_grid import image_near
-from extract.slice_graph import build_slice_graph
-from extract.stack_tracking import track_stack
-from extract.graingnn_view import track_view
+from extract.graph2d import build_slice_graph
+from extract.graph3d import track_stack
+from extract.grain_removal import track_view
 from extract.fidelity import draw_layer, stack_fidelity, summary, KEYS
 
 

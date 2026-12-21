@@ -3,11 +3,11 @@ Run with pytest or `python tests/test_cli.py`."""
 import sys, os, io, json, pickle, types, tempfile, subprocess, contextlib, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_stack_tracking import moving_seeds_stack
+from test_graph3d import moving_seeds_stack
 from test_exaca_reader import TABLE, write_exaca_run, table_layout, flat_layout, expect
-from extract.grain_field import Field
-from extract.stack_tracking import track_stack
-from extract.trajectory import Trajectory, FIDELITY_KEYS
+from extract.voxel_grid import Field
+from extract.graph3d import track_stack
+from extract.graph3d import Trajectory, FIDELITY_KEYS
 from extract.samples import build_samples
 from extract.dataset import save_samples, load_samples, combine_samples, main as dataset
 from extract.graph import main as extract

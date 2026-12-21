@@ -6,16 +6,16 @@ Run with pytest or `python tests/test_checks.py`."""
 import sys, os, copy, functools, collections, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_stack_tracking import voronoi_image, seeds, shrinking_stack, moving_seeds_stack, few_grains_stack
-from test_slice_graph import voronoi_image as walled_image
-from extract.grain_field import Field
-from extract.slice_graph import build_slice_graph
-from extract.stack_tracking import track_stack
-from extract.trajectory import REPORT_KEYS
-from extract.graingnn_view import track_view
+from test_graph3d import voronoi_image, seeds, shrinking_stack, moving_seeds_stack, few_grains_stack
+from test_graph2d import voronoi_image as walled_image
+from extract.voxel_grid import Field
+from extract.graph2d import build_slice_graph
+from extract.graph3d import track_stack
+from extract.graph3d import REPORT_KEYS
+from extract.grain_removal import track_view
 from extract.periodic_grid import wrap_delta
 from extract.samples import build_samples, EDGE_TYPES, Z_RANGE_UM
-from extract.slice_cleanup import remove_islands, split_bad_corners
+from extract.voxel_cleanup import remove_islands, split_bad_corners
 from extract.checks import check_slice, check_trajectory, check_samples, MAX_SHIFT
 
 PUSH, PULL, CONNECT = EDGE_TYPES

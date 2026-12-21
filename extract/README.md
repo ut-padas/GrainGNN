@@ -73,8 +73,8 @@ with the dataset, holds its features and scaling.
 
 ```sh
 pip install ".[test]"
-pytest tests/test_slice_cleanup.py tests/test_slice_graph.py tests/test_stack_tracking.py \
-       tests/test_graingnn_view.py tests/test_features.py tests/test_samples.py tests/test_fidelity.py \
+pytest tests/test_voxel_cleanup.py tests/test_graph2d.py tests/test_graph3d.py \
+       tests/test_grain_removal.py tests/test_features.py tests/test_samples.py tests/test_fidelity.py \
        tests/test_checks.py tests/test_exaca_reader.py tests/test_cli.py tests/test_exaca_runs.py
 ```
 

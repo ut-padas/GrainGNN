@@ -10,8 +10,8 @@ import argparse, os, traceback
 import multiprocessing
 from collections import Counter
 from .exaca_reader import read_vtk, exaca_theta, exaca_run, read_directory, directory_runs, table_row
-from .stack_tracking import slice_graphs, track_stack
-from .graingnn_view import track_view, summary as view_summary
+from .graph3d import slice_graphs, track_stack
+from .grain_removal import track_view, summary as view_summary
 from .fidelity import stack_fidelity, summary as fidelity_summary
 from .checks import check_run, require_valid, Invalid
 

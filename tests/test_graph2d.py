@@ -1,8 +1,8 @@
-"""Tests for extract.slice_graph: synthetic images with a lens, a one-cell lens, a diagonal self-contact, a wrap
-shift, a walled domain, and few grains in a periodic box. Run with pytest or `python tests/test_slice_graph.py`."""
+"""Tests for extract.graph2d: synthetic images with a lens, a one-cell lens, a diagonal self-contact, a wrap
+shift, a walled domain, and few grains in a periodic box. Run with pytest or `python tests/test_graph2d.py`."""
 import sys, os, functools, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from extract.slice_graph import build_slice_graph, fit_lines
+from extract.graph2d import build_slice_graph, fit_lines
 from extract.periodic_grid import wrap_delta, whole_boxes, image_near
 
 

@@ -1,8 +1,8 @@
-"""Tests for extract.slice_cleanup and extract.periodic_grid. Run with pytest or `python tests/test_slice_cleanup.py`."""
+"""Tests for extract.voxel_cleanup and extract.periodic_grid. Run with pytest or `python tests/test_voxel_cleanup.py`."""
 import sys, os, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from extract.periodic_grid import connected_components
-from extract.slice_cleanup import remove_islands, split_bad_corners, corner_blocks, corner_degree, island_mask
+from extract.voxel_cleanup import remove_islands, split_bad_corners, corner_blocks, corner_degree, island_mask
 
 
 def test_components_join_across_periodic_seams_only():

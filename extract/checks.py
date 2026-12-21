@@ -1,6 +1,6 @@
 """Validity checks of the extracted graph structure.
 
-check_slice        a SliceGraph against its cleaned image (more than slice_graph.validate)
+check_slice        a SliceGraph against its cleaned image (more than graph2d.validate)
 check_trajectory   the arrays of a Trajectory against each other
 check_run          an extracted run: the slice graphs of its view, the graph before the view and the run graph
 check_samples      samples against the Trajectory they were cut from
@@ -13,10 +13,10 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components as graph_components
 from .periodic_grid import roll, wrap_point, image_near, connected_components, offset, unit_delta
-from .slice_cleanup import corner_blocks, corner_degree
+from .voxel_cleanup import corner_blocks, corner_degree
 from .boundary_tracing import junction_corners
-from .slice_graph import MAX_SHIFT                   # cells from the corner to a refined junction
-from .trajectory import REPORT_KEYS, NONE2
+from .graph2d import MAX_SHIFT                   # cells from the corner to a refined junction
+from .graph3d import REPORT_KEYS, NONE2
 from .fidelity import side_walks
 from .samples import NO_EDGE, PUSH, PULL, CONNECT
 
@@ -265,11 +265,11 @@ def check_slice(graph):
                 of the image in one junction; raw position at the corner, refined position within MAX_SHIFT of it;
                 three edges, one for every pair of its grains
     edges       two different junctions; a path of cell sides from a corner of one to a corner of the other with
-                the edge's two grains on its sides; length_path, length and vector as defined in network_types
+                the edge's two grains on its sides; length_path, length and vector as defined in graph2d
     coverage    every boundary cell side of the image lies on exactly one edge or around a grain without junctions
     grains      the ids of the image; area = cells; one 4-connected piece; neighbours = the ids sharing a cell side;
                 junctions and edges one closed cycle through all its edges, whose vectors sum to zero; centroid as
-                defined in network_types
+                defined in graph2d
     network     2 E = 3 V, Euler count, the report's counts, the valid flag
     """
     found = Found()
@@ -409,7 +409,7 @@ def check_edges(layers, found):
 
 
 def network_counts(layers, ok, place):
-    """Per layer, what slice_graph.validate asks of a network, counted over the edges `ok` (check_edges).
+    """Per layer, what graph2d.validate asks of a network, counted over the edges `ok` (check_edges).
     Returns (flags, degree, per_pair, pieces).
 
     flags      name -> (K,) bool: degree (every junction has three edges), pairs (one for every pair of its grains),
@@ -582,7 +582,7 @@ def implied_switches(layers):
 
 
 def check_events(layers, found):
-    """The recorded events are exactly those the arrays imply (definitions in stack_tracking)."""
+    """The recorded events are exactly those the arrays imply (definitions in graph3d)."""
     stored = Counter(event_rows(layers.traj.events))
     implied = Counter(implied_grain_events(layers) + implied_switches(layers))
     for name, extra in (('missing', implied - stored), ('unfounded', stored - implied)):
@@ -617,7 +617,7 @@ def check_trajectory(traj, view=True):
     centroids   in valid layers the edge vectors around a grain sum to zero and its centroid is the mean of the
                 polygon's junctions along them
     report      junctions, edges, grains, lenses, enclosed, duplicate_triples as counted from the arrays
-    events      exactly those implied by the arrays (definitions in stack_tracking)
+    events      exactly those implied by the arrays (definitions in graph3d)
     view        what GrainGNN represents: in valid layers every grain has at least three sides and none comes back;
                 a layer may be invalid with a sound network (beyond the view)
     """
@@ -642,7 +642,7 @@ def check_trajectory(traj, view=True):
 # ------------------------------------------------------------------------------------------------------ one run
 
 def check_run(raw, view):
-    """Violations of an extracted run: the slice graphs of its view (graingnn_view.View), the graph before the view
+    """Violations of an extracted run: the slice graphs of its view (grain_removal.View), the graph before the view
     and the run graph."""
     return ([f'layer {k}: {line}' for k, graph in enumerate(view.graphs) if graph.valid for line in check_slice(graph)]
             + [f'graph before the view: {line}' for line in check_trajectory(raw, view=False)] + check_trajectory(view.traj))

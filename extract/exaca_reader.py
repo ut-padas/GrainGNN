@@ -17,7 +17,7 @@ name):
 import json, os, re, warnings
 from urllib.parse import unquote
 import numpy as np
-from .grain_field import Field
+from .voxel_grid import Field
 
 # legacy VTK value type -> numpy type; BINARY files hold the values big-endian
 _VTK_TYPES = {'char': 'i1', 'signed_char': 'i1', 'unsigned_char': 'u1', 'short': 'i2', 'unsigned_short': 'u2',

@@ -3,7 +3,7 @@ Run with pytest or `python tests/test_exaca_reader.py`."""
 import sys, os, json, shutil, pathlib, tempfile, importlib.util, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_stack_tracking import moving_seeds_stack
+from test_graph3d import moving_seeds_stack
 from extract.exaca_reader import read_directory, directory_runs, exaca_run, read_vtk, run_row
 
 TABLE = ['sim_num    epsilon    V    G    surface_site_frac    material    random_seed',

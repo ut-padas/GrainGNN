@@ -1,13 +1,13 @@
-"""Tests for extract.graingnn_view: painting dead grains out, the schedule of the dead grains, the view, and the
-slices it rebuilds. Run with pytest or `python tests/test_graingnn_view.py`."""
+"""Tests for extract.grain_removal: painting dead grains out, the schedule of the dead grains, the view, and the
+slices it rebuilds. Run with pytest or `python tests/test_grain_removal.py`."""
 import sys, os, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_stack_tracking import voronoi_image, seeds, shrinking_stack, moving_seeds_stack, same_trajectory, count_builds
-from extract.grain_field import Field
-from extract.slice_graph import build_slice_graph
-from extract.stack_tracking import slice_graphs, track_stack
-from extract.graingnn_view import dead_schedule, paint_dead, track_view, schedule_kinds
+from test_graph3d import voronoi_image, seeds, shrinking_stack, moving_seeds_stack, same_trajectory, count_builds
+from extract.voxel_grid import Field
+from extract.graph2d import build_slice_graph
+from extract.graph3d import slice_graphs, track_stack
+from extract.grain_removal import dead_schedule, paint_dead, track_view, schedule_kinds
 from extract.checks import check_trajectory
 from extract.samples import build_samples
 

@@ -1,14 +1,13 @@
-"""Tests for extract.stack_tracking: synthetic stacks with a steady drift, a shrinking grain and moving
+"""Tests for extract.graph3d: synthetic stacks with a steady drift, a shrinking grain and moving
 Voronoi seeds, the edge vectors of few grains, the reuse of slice graphs, and save/load.
-Run with pytest or `python tests/test_stack_tracking.py`."""
+Run with pytest or `python tests/test_graph3d.py`."""
 import sys, os, json, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from extract.grain_field import Field
-from extract.slice_graph import build_slice_graph
-from extract import stack_tracking
-from extract.stack_tracking import slice_graphs, track_stack
+from extract.voxel_grid import Field
+from extract.graph2d import build_slice_graph
+from extract import graph3d
 from extract.junction_matching import match_junctions, distance
-from extract.trajectory import Trajectory, read_meta, ARRAY_FIELDS, FIDELITY_KEYS
+from extract.graph3d import Trajectory, slice_graphs, track_stack, read_meta, ARRAY_FIELDS, FIDELITY_KEYS
 from extract.periodic_grid import wrap_delta, image_near
 from extract.checks import check_trajectory
 
@@ -188,17 +187,17 @@ def same_trajectory(a, b):
 
 
 class count_builds:
-    """Counts the build_slice_graph calls of stack_tracking inside a with block."""
+    """Counts the build_slice_graph calls of graph3d inside a with block."""
     def __enter__(self):
-        self.n, self.build = 0, stack_tracking.build_slice_graph
+        self.n, self.build = 0, graph3d.build_slice_graph
         def counted(*args, **kwargs):
             self.n += 1
             return self.build(*args, **kwargs)
-        stack_tracking.build_slice_graph = counted
+        graph3d.build_slice_graph = counted
         return self
 
     def __exit__(self, *exc):
-        stack_tracking.build_slice_graph = self.build
+        graph3d.build_slice_graph = self.build
 
 
 def test_given_graphs_give_the_same_trajectory():

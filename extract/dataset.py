@@ -13,7 +13,7 @@ from collections import Counter
 from .exaca_reader import read_directory, run_row, directory_params
 from .features import parse_names, as_features, fit_features, feature_values, parameter_ranges, save_spec, load_spec
 from .samples import build_samples, default_span, summary, PARAM_FEATURES, Z_RANGE_UM
-from .trajectory import Trajectory, read_meta
+from .graph3d import Trajectory, read_meta
 from .checks import check_samples, require_valid, Invalid
 
 
