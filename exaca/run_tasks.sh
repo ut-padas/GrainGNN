@@ -1,7 +1,7 @@
 #!/bin/bash
 # exaca/run_tasks.sh CAMPAIGN [SLOTS] [THREADS]
 # Simulations of a make_runs.py campaign in SLOTS x THREADS pinned cores (default: 8 threads, all cores), in the
-# order of tasks.txt, then the run graph of each run, <run>/<run>.npz, on all cores. Existing VTKs and run graphs are
+# order of tasks.txt, then the 3D graph of each run, <run>/<run>.npz, on all cores. Existing VTKs and 3D graphs are
 # skipped. Array task i of n takes every n-th run (consecutive array ids).
 # env: EXACA (required), EXTRACT_ARGS (extract options; unset: no extraction), EXTRACT (default: python -m extract.graph)
 set -u
@@ -48,7 +48,7 @@ simulate() {  # slot
 extract() {   # run
     local dir=$CAMPAIGN/$1
     [ -s $dir/$1.vtk ] || return 0                                  # not simulated
-    [ -s $dir/$1.npz ] && return 0                                  # run graph already there
+    [ -s $dir/$1.npz ] && return 0                                  # 3D graph already there
     # source and output directory: the run directory
     OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 $EXTRACT $dir $dir $EXTRACT_ARGS > $dir/extract.log 2>&1 || echo "$1 FAILED extract"
 }

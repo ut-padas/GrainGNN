@@ -1,12 +1,12 @@
 """Run parameters as junction features, scaled when the dataset is built.
 
-A run graph keeps the parameters of its run as given (units: exaca_reader). A Feature makes one junction column
+A 3D graph keeps the parameters of its run as given (units: exaca_reader). A Feature makes one junction column
 from one of them:
   number   x / scale + shift, x the parameter or its log10
   text     1 where the parameter equals `equals`, else 0
 PAPER holds the fixed scalings (--scaling paper). fit_features sets scale and shift from the runs of a dataset, so
 that every column spans 0..1; a text parameter becomes one feature per value. The spec file (json) of a dataset
-keeps its features for the datasets and rollout graphs made later for the same model.
+keeps its features for the datasets and rollout graphs2d made later for the same model.
 """
 import json, math, numbers
 from dataclasses import dataclass
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 class Feature:
     """One junction feature, made from one run parameter."""
     name: str                  # feature name in the samples
-    column: str                # run parameter it is made from (a key of Trajectory.params)
+    column: str                # run parameter it is made from (a key of Graph3D.params)
     scale: float = 1.0
     shift: float = 0.0
     log: bool = False          # scale log10 of the parameter
@@ -37,7 +37,7 @@ class Feature:
 
 PAPER = {f.name: f for f in (Feature('G', 'G', scale=-10.0, shift=1.0),          # 1 - G / 10, G in K/um
                              Feature('V', 'V', scale=2.0),                       # V / 2, V in m/s
-                             Feature('epsilon', 'epsilon', scale=0.004))}        # epsilon / 0.004, epsilon in cells/degree
+                             Feature('epsilon', 'epsilon', scale=0.004))}        # epsilon / 0.004, epsilon in voxels/degree
 
 
 def is_number(x):

@@ -1,13 +1,13 @@
-"""Tests for the command lines: python -m extract.graph (run graphs) and python -m extract.dataset (the training dataset).
+"""Tests for the command lines: python -m extract.graph (3D graphs) and python -m extract.dataset (the training dataset).
 Run with pytest or `python tests/test_cli.py`."""
 import sys, os, io, json, pickle, types, tempfile, subprocess, contextlib, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_stack_tracking import moving_seeds_stack
+from test_graph3d import moving_seeds_grid
 from test_exaca_reader import TABLE, write_exaca_run, table_layout, flat_layout, expect
-from extract.grain_field import Field
-from extract.stack_tracking import track_stack
-from extract.trajectory import Trajectory, FIDELITY_KEYS
+from extract.voxel_grid import VoxelGrid
+from extract.graph3d import build_graph3d
+from extract.graph3d import Graph3D, FIDELITY_KEYS
 from extract.samples import build_samples
 from extract.dataset import save_samples, load_samples, combine_samples, main as dataset
 from extract.graph import main as extract
@@ -16,13 +16,13 @@ REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
 
 def samples_of(seed):
-    traj = track_stack(Field(ids=moving_seeds_stack(speed=0.5, seed=seed), cell=1.0, dz=1.0))
-    return build_samples(traj, 2.0, 1.0, span=3, seed=seed)
+    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5, seed=seed), voxel_size=1.0, dz=1.0))
+    return build_samples(graph3d, 2.0, 1.0, span=3, seed=seed)
 
 
 def graphs_of(d, seeds=(7, 8)):
     """Synthetic runs run<seed> under d, extracted to d/graphs. Returns (run directories, graph directory, orientation csv)."""
-    runs = [write_exaca_run(os.path.join(d, f'run{seed}'), moving_seeds_stack(speed=0.5, seed=seed), seed=seed) for seed in seeds]
+    runs = [write_exaca_run(os.path.join(d, f'run{seed}'), moving_seeds_grid(speed=0.5, seed=seed), seed=seed) for seed in seeds]
     csv = os.path.join(runs[0], 'orient.csv')
     extract(runs + [os.path.join(d, 'graphs'), '--orientations', csv])
     return runs, os.path.join(d, 'graphs'), csv
@@ -61,12 +61,12 @@ def test_sample_pickle_needs_no_package(tmp_path=None):
 
 
 def test_combine_shuffles_stacks_with_a_fixed_seed():
-    stacks = [samples_of(seed) for seed in (1, 2, 3)]
-    D = combine_samples(stacks)
+    grids = [samples_of(seed) for seed in (1, 2, 3)]
+    D = combine_samples(grids)
     seeds = [s.physical_params['seed'] for s in D]
-    assert len(D) == sum(map(len, stacks)) and sorted(set(seeds)) == [1, 2, 3]
-    assert seeds == [s.physical_params['seed'] for s in combine_samples(stacks)]                 # deterministic
-    assert [s.physical_params['seed'] for s in combine_samples(stacks, seed=None)] == sorted(seeds)   # given order kept
+    assert len(D) == sum(map(len, grids)) and sorted(set(seeds)) == [1, 2, 3]
+    assert seeds == [s.physical_params['seed'] for s in combine_samples(grids)]                     # deterministic
+    assert [s.physical_params['seed'] for s in combine_samples(grids, seed=None)] == sorted(seeds)  # given order kept
 
 
 def test_extract_alone_names_the_commands():
@@ -78,7 +78,7 @@ def test_extract_writes_one_graph_per_run(tmp_path=None):
     d = str(tmp_path or tempfile.mkdtemp())
     runs, graphs, csv = graphs_of(d)
     assert sorted(os.listdir(graphs)) == ['run7.npz', 'run8.npz']
-    t = Trajectory.load(os.path.join(graphs, 'run7.npz'))
+    t = Graph3D.load(os.path.join(graphs, 'run7.npz'))
     assert t.name == 'run7' and t.params == {'G': t.params['G'], 'V': t.params['V'], 'seed': 7}       # as the json gives them
     assert abs(t.params['G'] - 1.9) < 1e-9 and abs(t.params['V'] - 0.558) < 1e-9
     assert np.isfinite(t.theta).all()                                                                # orientations applied
@@ -87,17 +87,17 @@ def test_extract_writes_one_graph_per_run(tmp_path=None):
     again = os.path.join(d, 'again')
     run('extract.graph', *runs, again, '--orientations', csv, '--jobs', '2', '--check')             # spawn under -m
     assert sorted(os.listdir(again)) == ['run7.npz', 'run8.npz']
-    u = Trajectory.load(os.path.join(again, 'run7.npz'))
+    u = Graph3D.load(os.path.join(again, 'run7.npz'))
     assert u.params == t.params and np.array_equal(u.triple, t.triple) and np.array_equal(u.pos, t.pos, equal_nan=True)
     assert np.array_equal(u.fidelity, t.fidelity)
-    cut = write_exaca_run(os.path.join(d, 'cut'), moving_seeds_stack(speed=0.5), seed=1)
+    cut = write_exaca_run(os.path.join(d, 'cut'), moving_seeds_grid(speed=0.5), seed=1)
     with open(os.path.join(cut, 'test.vtk'), 'r+') as f:
         f.truncate(os.path.getsize(os.path.join(cut, 'test.vtk')) // 2)
-    expect(SystemExit, extract, [cut, runs[0], os.path.join(d, 'cut_graphs'), '--orientations', csv])   # a VTK file cut short
-    assert os.listdir(os.path.join(d, 'cut_graphs')) == ['run7.npz']                                # the other run is saved
-    for args in (runs + [os.path.join(d, 'dataset_x.pkl'), '--orientations', csv],                  # a pickle as the output
-                 runs + [os.path.join(d, 'none')],                                                  # no orientations
-                 [runs[0], write_exaca_run(os.path.join(d, 'other', 'run7'), moving_seeds_stack(speed=0.5), seed=1),
+    expect(SystemExit, extract, [cut, runs[0], os.path.join(d, 'cut_graphs'), '--orientations', csv])  # a VTK file cut short
+    assert os.listdir(os.path.join(d, 'cut_graphs')) == ['run7.npz']                                   # the other run is saved
+    for args in (runs + [os.path.join(d, 'dataset_x.pkl'), '--orientations', csv],                     # a pickle as the output
+                 runs + [os.path.join(d, 'none')],                                                     # no orientations
+                 [runs[0], write_exaca_run(os.path.join(d, 'other', 'run7'), moving_seeds_grid(speed=0.5), seed=1),
                   os.path.join(d, 'none'), '--orientations', csv],                                  # two runs named run7
                  [os.path.join(d, 'none'), '--orientations', csv]):                                 # no source
         expect(SystemExit, extract, args)
@@ -120,7 +120,7 @@ def test_dataset_from_run_graphs(tmp_path=None):
     spec = json.load(open(os.path.join(d, 'dataset_a.json')))
     assert [f['name'] for f in spec['features']] == ['G', 'V'] and spec['z_range_um'] == 48.0
     assert spec['runs'] == 2 and spec['samples'] == len(S) and spec['ranges']['V'] == [s.physical_params['R']] * 2
-    direct = build_samples(Trajectory.load(os.path.join(graphs, 'run7.npz')), span=3)               # the run graph alone
+    direct = build_samples(Graph3D.load(os.path.join(graphs, 'run7.npz')), span=3)               # the 3D graph alone
     mine = by_run(out)['run7']
     assert len(mine) == len(direct) and all(np.array_equal(a.feature_dicts['joint'], b.feature_dicts['joint'])
                                             and a.physical_params == b.physical_params for a, b in zip(mine, direct))
@@ -135,7 +135,7 @@ def test_dataset_from_run_graphs(tmp_path=None):
     assert [s.physical_params['height'] for s in C[:3]] == [0, 1, 2] and C[0].span == 1            # calibrated span
     assert np.allclose(C[1].feature_dicts['joint'][:, 2], 0.25 / 24) and (C[0].feature_dicts['joint'][:, 3:5] == 0).all()
     for args in ([graphs, os.path.join(d, 'graphs2')],                                             # the output is not a pickle
-                 [os.path.join(d, 'x.pkl')],                                                       # no run graph
+                 [os.path.join(d, 'x.pkl')],                                                       # no 3D graph
                  [os.path.join(d, 'run7'), os.path.join(d, 'x.pkl')],                              # a directory without graphs
                  [out, os.path.join(d, 'x.pkl')],                                                  # a pickle as a source
                  [graphs, os.path.join(d, 'x.pkl'), '--features', 'G,epsilon'],                    # not a parameter of the runs
@@ -198,16 +198,16 @@ def test_dataset_errors_say_what_is_wrong(tmp_path=None):
     d = str(tmp_path or tempfile.mkdtemp())
     out = os.path.join(d, 'dataset_x.pkl')
     walled = os.path.join(d, 'walled.npz')
-    traj = track_stack(Field(ids=moving_seeds_stack(speed=0.5) + 1, cell=1.0, dz=1.0, periodic=(False, True)), wall_id=0)
-    traj.params = dict(G=2.0, V=1.0)
-    traj.save(walled)
+    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5) + 1, voxel_size=1.0, dz=1.0, periodic=(False, True)), wall_id=0)
+    graph3d.params = dict(G=2.0, V=1.0)
+    graph3d.save(walled)
     assert 'walled: samples need a box periodic in x and y' in stderr_of(dataset, [walled, out, '--span', '3'])
     other, older = os.path.join(d, 'other.npz'), os.path.join(d, 'older.npz')
     np.savez(other, a=np.zeros(3))
-    assert 'other.npz: not a run graph' in stderr_of(dataset, [other, out])
+    assert 'other.npz: not a 3D graph' in stderr_of(dataset, [other, out])
     with np.load(walled) as data:
         np.savez(older, **{name: data[name] for name in data.files if name != 'edge_vector'})
-    assert 'older.npz: a run graph of another version, without edge_vector' in stderr_of(dataset, [older, out])
+    assert 'older.npz: a 3D graph of another version, without edge_vector' in stderr_of(dataset, [older, out])
     graph = graphs_of(d, seeds=(7,))[1]
     for name, text in (('none.json', '{"z_range_um": 48}'), ('broken.json', '{"features": ')):
         with open(os.path.join(d, name), 'w') as f:
@@ -220,13 +220,13 @@ def test_dataset_errors_say_what_is_wrong(tmp_path=None):
 def test_run_names_stay_unique(tmp_path=None):
     d = str(tmp_path or tempfile.mkdtemp())
     for campaign, seed in (('a', 1), ('b', 2)):
-        src = write_exaca_run(os.path.join(d, 'src', campaign, 'run'), moving_seeds_stack(speed=0.5, seed=seed), seed=seed)
+        src = write_exaca_run(os.path.join(d, 'src', campaign, 'run'), moving_seeds_grid(speed=0.5, seed=seed), seed=seed)
         extract([src, os.path.join(d, campaign, 'graphs'), '--orientations', os.path.join(src, 'orient.csv')])
     out = os.path.join(d, 'dataset_ab.pkl')
     dataset([os.path.join(d, 'a', 'graphs'), os.path.join(d, 'b', 'graphs'), out, '--span', '3'])
     S = by_run(out)
     assert sorted(S) == ['a/graphs/run', 'b/graphs/run'] and S['a/graphs/run'][0].physical_params['seed'] == 1
-    expect(SystemExit, dataset, [os.path.join(d, 'a', 'graphs'), os.path.join(d, 'a', 'graphs', 'run.npz'), out])   # one run graph twice
+    expect(SystemExit, dataset, [os.path.join(d, 'a', 'graphs'), os.path.join(d, 'a', 'graphs', 'run.npz'), out])   # one 3D graph twice
 
 
 def test_extract_table_way(tmp_path=None):
@@ -234,7 +234,7 @@ def test_extract_table_way(tmp_path=None):
     table, csv = table_layout(d, sep='\t')
     out = os.path.join(d, 'graphs')
     extract([out, '--directory', table, '--orientations', csv])
-    P = {n: Trajectory.load(os.path.join(out, n + '.npz')).params for n in ('Data1', 'Data2')}
+    P = {n: Graph3D.load(os.path.join(out, n + '.npz')).params for n in ('Data1', 'Data2')}
     assert P['Data1']['seed'] == 0 and P['Data2']['seed'] == 1
     assert abs(P['Data1']['G'] - 1.9) < 1e-12 and abs(P['Data1']['V'] - 0.558) < 1e-12
     assert P['Data1']['epsilon'] == 0.002 and 'material' not in P['Data1']                       # from the json, not the table
@@ -257,7 +257,7 @@ def test_extract_table_way(tmp_path=None):
 def test_extract_vtk_files(tmp_path=None):
     d = str(tmp_path or tempfile.mkdtemp())
     table, csv = flat_layout(d)
-    params = lambda out: {n[:-4]: Trajectory.load(os.path.join(d, out, n)).params for n in sorted(os.listdir(os.path.join(d, out)))}
+    params = lambda out: {n[:-4]: Graph3D.load(os.path.join(d, out, n)).params for n in sorted(os.listdir(os.path.join(d, out)))}
     vtk1, vtk2 = os.path.join(d, 'Data1.vtk'), os.path.join(d, 'Data2.vtk')
     extract(['--dataset', vtk1, vtk2, os.path.join(d, 'out'), '--directory', table, '--orientations', csv])   # output last
     P = params('out')
@@ -271,7 +271,7 @@ def test_extract_vtk_files(tmp_path=None):
     out = os.path.join(d, 'none')
     for args in ([out, '--directory', table, '--orientations', csv],                          # the table alone: no run directories
                  [vtk1, out, '--directory', table, '--orientations', csv],                    # a VTK file as a source
-                 ['--dataset', vtk1, out, '--orientations', csv],                            # no table
+                 ['--dataset', vtk1, out, '--orientations', csv],                             # no table
                  ['--dataset', os.path.join(d, 'src', 'Data1', 'test.vtk'), out, '--directory', table,
                   '--orientations', csv],                                                    # no row 'test'
                  ['--dataset', os.path.join(d, 'Data7.vtk'), out, '--directory', table, '--orientations', csv]):  # no file

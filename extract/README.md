@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| `python -m extract.graph` | ExaCA runs -> run graphs, once per run |
-| `python -m extract.dataset` | run graphs -> the dataset `train.py` reads, once per choice of features |
+| `python -m extract.graph` | ExaCA runs -> 3D graphs, once per run |
+| `python -m extract.dataset` | 3D graphs -> the dataset `train.py` reads, once per choice of features |
 
 ## Install
 
@@ -13,7 +13,7 @@ pip install .              # from the repository root
 Python >= 3.9, numpy, scipy. Without installing: run from the repository root. Installed, the commands are
 `graingnn-graph` and `graingnn-dataset`.
 
-## Run graphs
+## 3D graphs
 
 One `<name>.npz` per run in the output directory.
 
@@ -46,7 +46,7 @@ Run directories or input jsons can also be named in place of `--directory`. A ru
 python -m extract.dataset graphs/ dataset_exaca.pkl --features G,V,epsilon
 python train.py --dataset exaca
 ```
-Run graphs are given as `.npz` files, directories of them, or `@FILE` listing paths. `dataset_NAME.json`, written
+3D graphs are given as `.npz` files, directories of them, or `@FILE` listing paths. `dataset_NAME.json`, written
 with the dataset, holds its features and scaling.
 
 | option | default | |
@@ -59,7 +59,7 @@ with the dataset, holds its features and scaling.
 | `--span N` | per run | layers between a state and its labels |
 | `--stride N` | span / 2 | layers between the samples of a run |
 | `--z-range UM` | 48 | height that z and span are scaled by |
-| `--check` | | verify the samples of every run against its run graph |
+| `--check` | | verify the samples of every run against its 3D graph |
 | `--jobs N` | 1 | runs in parallel |
 | `--shuffle-seed N` | 35 | run order in the dataset; `-1` keeps the given order |
 
@@ -67,14 +67,14 @@ with the dataset, holds its features and scaling.
 
 | | |
 |---|---|
-| fidelity | the graph drawn back onto the cells: the cells and grains that lose their id, in the run graph (`Trajectory.fidelity`) and the extraction log |
-| `--check` | slice graphs, run graph and samples verified against the cells and each other (`extract.checks`) |
-| `Trajectory.valid` | False for a layer that is not a GrainGNN graph; such layers give no samples |
+| fidelity | the graph drawn back onto the voxels: the voxels and grains that lose their id, in the 3D graph (`Graph3D.fidelity`) and the extraction log |
+| `--check` | 2D graphs, 3D graph and samples verified against the voxels and each other (`extract.checks`) |
+| `Graph3D.valid` | False for a layer that is not a GrainGNN graph; such layers give no samples |
 
 ```sh
 pip install ".[test]"
-pytest tests/test_slice_cleanup.py tests/test_slice_graph.py tests/test_stack_tracking.py \
-       tests/test_graingnn_view.py tests/test_features.py tests/test_samples.py tests/test_fidelity.py \
+pytest tests/test_voxel_cleanup.py tests/test_graph2d.py tests/test_graph3d.py \
+       tests/test_grain_removal.py tests/test_features.py tests/test_samples.py tests/test_fidelity.py \
        tests/test_checks.py tests/test_exaca_reader.py tests/test_cli.py tests/test_exaca_runs.py
 ```
 

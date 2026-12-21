@@ -1,9 +1,9 @@
 """python -m extract.dataset <graph> [<graph> ...] <dataset_NAME.pkl> [options]      (graingnn-dataset ... after pip install)
 
-The training dataset from run graphs (python -m extract.graph): the samples of every run as one list, the runs in an
+The training dataset from 3D graphs (python -m extract.graph): the samples of every run as one list, the runs in an
 order shuffled with a fixed seed. train.py --dataset NAME reads dataset_NAME.pkl and takes the tail of the list as
-the validation split. A run graph is given as a .npz file or a directory of them; @FILE reads the paths from a file.
-The run parameters on the junctions are chosen and scaled here, not in the run graphs. dataset_NAME.json, next to the
+the validation split. A 3D graph is given as a .npz file or a directory of them; @FILE reads the paths from a file.
+The run parameters on the junctions are chosen and scaled here, not in the 3D graphs. dataset_NAME.json, next to the
 pickle, records them (the spec); --spec gives the same features to a later dataset or to rollout data.
 A sample is a types.SimpleNamespace (attributes: samples.py), so the pickle loads without this package.
 """
@@ -13,7 +13,7 @@ from collections import Counter
 from .exaca_reader import read_directory, run_row, directory_params
 from .features import parse_names, as_features, fit_features, feature_values, parameter_ranges, save_spec, load_spec
 from .samples import build_samples, default_span, summary, PARAM_FEATURES, Z_RANGE_UM
-from .trajectory import Trajectory, read_meta
+from .graph3d import Graph3D, read_meta
 from .checks import check_samples, require_valid, Invalid
 
 
@@ -49,7 +49,7 @@ def natural(name):
 
 
 def graph_paths(sources):
-    """The run graph files of `sources`: a .npz file as given, a directory as the .npz files in it in natural order."""
+    """The 3D graph files of `sources`: a .npz file as given, a directory as the .npz files in it in natural order."""
     paths = []
     for src in sources:
         if os.path.isdir(src):
@@ -57,14 +57,14 @@ def graph_paths(sources):
         else:
             found = [src] if src.endswith('.npz') and os.path.isfile(src) else []
         if not found:
-            raise ValueError(f'{src}: not a run graph (.npz) or a directory of them')
+            raise ValueError(f'{src}: not a 3D graph (.npz) or a directory of them')
         paths += found
     return paths
 
 
 def unique_names(paths, stored):
-    """Run names for a dataset: the name stored in each run graph, prefixed by the directory of its file (relative to
-    the common directory of all) where several run graphs store the same one. ValueError if two still coincide."""
+    """Run names for a dataset: the name stored in each 3D graph, prefixed by the directory of its file (relative to
+    the common directory of all) where several 3D graphs store the same one. ValueError if two still coincide."""
     count = Counter(stored)
     folders = [os.path.dirname(os.path.abspath(p)) for p in paths]
     base = os.path.commonpath(folders)
@@ -80,7 +80,7 @@ def unique_names(paths, stored):
 
 
 def graph_runs(paths, rows=None):
-    """[(name, parameters)] of the run graphs: the names made unique (unique_names), the parameters extended by the
+    """[(name, parameters)] of the 3D graphs: the names made unique (unique_names), the parameters extended by the
     run's row of a directory table (rows: read_directory)."""
     metas = [read_meta(p) for p in paths]
     stored = [meta.get('name') or os.path.splitext(os.path.basename(p))[0] for meta, p in zip(metas, paths)]
@@ -96,19 +96,19 @@ def graph_runs(paths, rows=None):
 
 
 def run_samples(task):
-    """Samples of one run graph, for Pool.map. The task is (path, name, parameters, features, args) as sample_tasks
+    """Samples of one 3D graph, for Pool.map. The task is (path, name, parameters, features, args) as sample_tasks
     gives it, args.z_range set; code outside this package reads the name and the parameters by their position."""
     path, name, params, features, args = task
-    traj = Trajectory.load(path)
-    traj.name, traj.params = name, params
-    span = args.span or default_span(traj)
+    graph3d = Graph3D.load(path)
+    graph3d.name, graph3d.params = name, params
+    span = args.span or default_span(graph3d)
     try:
-        samples = build_samples(traj, span=span, stride=args.stride, z_range_um=args.z_range, features=features)
+        samples = build_samples(graph3d, span=span, stride=args.stride, z_range_um=args.z_range, features=features)
     except ValueError as e:
         raise ValueError(f'{name}: {e}') from None
     if args.check:
-        require_valid(name, check_samples(samples, traj, args.z_range))
-    log(name, f'span {span} layers = {span * traj.dz:.2f} um\n' + summary(samples, traj))
+        require_valid(name, check_samples(samples, graph3d, args.z_range))
+    log(name, f'span {span} layers = {span * graph3d.dz:.2f} um\n' + summary(samples, graph3d))
     return samples
 
 
@@ -152,11 +152,11 @@ def add_options(parser):
     parser.add_argument('--stride', type=int, help='layers between the samples of a run (default: half the span)')
     parser.add_argument('--z-range', type=float, help=f'um, the height z and span are scaled by (default {Z_RANGE_UM:g}, '
                         'or that of --spec)')
-    parser.add_argument('--check', action='store_true', help='verify the samples of every run against its run graph (checks)')
+    parser.add_argument('--check', action='store_true', help='verify the samples of every run against its 3D graph (checks)')
 
 
 def sample_tasks(args, sources):
-    """(tasks, spec) for the options of add_options: a run_samples task per run graph of `sources`, and what save_spec
+    """(tasks, spec) for the options of add_options: a run_samples task per 3D graph of `sources`, and what save_spec
     records of their dataset. Sets args.z_range to the height chosen (that of --spec, or the default), where
     run_samples reads it. ValueError or OSError on what cannot be used."""
     if args.spec and (args.features or args.scaling or args.log):
@@ -174,7 +174,7 @@ def sample_tasks(args, sources):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog='python -m extract.dataset', description=__doc__, fromfile_prefix_chars='@',
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('paths', nargs='+', metavar='graph ... out', help='run graphs (.npz files or directories of them), '
+    parser.add_argument('paths', nargs='+', metavar='graph ... out', help='3D graphs (.npz files or directories of them), '
                         'then the output sample pickle (train.py --dataset NAME reads dataset_NAME.pkl)')
     add_options(parser)
     parser.add_argument('--shuffle-seed', type=int, default=35, help='run order in the dataset (-1: the given order)')
@@ -184,7 +184,7 @@ def main(argv=None):
     if not args.out.endswith('.pkl'):
         parser.error(f'{args.out}: the output is a sample pickle, dataset_NAME.pkl')
     if not sources:
-        parser.error('no run graph given')
+        parser.error('no 3D graph given')
     try:
         tasks, spec = sample_tasks(args, sources)
     except (OSError, ValueError) as e:

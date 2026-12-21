@@ -1,7 +1,7 @@
 """python -m extract.graph <source> [<source> ...] <out dir> [options]      (graingnn-graph ... after pip install)
 
-One run graph per ExaCA run, <out dir>/<name>.npz: the tracked junction graph, the run parameters as given, and what
-the graph loses when it is drawn back onto the cells.
+One 3D graph per ExaCA run, <out dir>/<name>.npz: the junction graph, the run parameters as given, and what
+the graph loses when it is drawn back onto the voxels.
 A source is a run directory of exaca/make_runs.py or its input json. --dataset VTK ... with --directory TABLE takes
 VTK files and the parameters of their rows in the table.
 A run that cannot be read, or that fails --check, is not saved; the others are, and the command ends with an error.
@@ -10,9 +10,9 @@ import argparse, os, traceback
 import multiprocessing
 from collections import Counter
 from .exaca_reader import read_vtk, exaca_theta, exaca_run, read_directory, directory_runs, table_row
-from .stack_tracking import slice_graphs, track_stack
-from .graingnn_view import track_view, summary as view_summary
-from .fidelity import stack_fidelity, summary as fidelity_summary
+from .graph3d import build_graphs2d, build_graph3d
+from .grain_removal import remove_unsupported_grains, summary as removal_summary
+from .fidelity import graph_fidelity, summary as fidelity_summary
 from .checks import check_run, require_valid, Invalid
 
 
@@ -22,22 +22,22 @@ def log(name, text):
 
 
 def save_graph(run, args):
-    """Extract one run (exaca_run) and save its run graph. Returns the path."""
+    """Extract one run (exaca_run) and save its 3D graph. Returns the path."""
     name = run['name']
-    field = read_vtk(run['vtk'])
-    field.theta = exaca_theta(field.ids, args.orientations, theta_x=args.theta_x)
-    graphs = slice_graphs(field)
-    raw = track_stack(field, verbose=args.verbose, graphs=graphs)
-    view = track_view(field, raw=raw, graphs=graphs)
-    traj = view.traj
-    log(name, view_summary(raw, view) + f'\nparameters {run["params"]}')
-    traj.fidelity = stack_fidelity(field.ids, view.field.ids, traj)
-    log(name, fidelity_summary(traj.fidelity, traj))
+    grid = read_vtk(run['vtk'])
+    grid.theta = exaca_theta(grid.ids, args.orientations, theta_x=args.theta_x)
+    graphs2d = build_graphs2d(grid)
+    exaca_graph = build_graph3d(grid, verbose=args.verbose, graphs2d=graphs2d)
+    removal = remove_unsupported_grains(grid, exaca_graph=exaca_graph, graphs2d=graphs2d)
+    graph3d = removal.graph3d
+    log(name, removal_summary(exaca_graph, removal) + f'\nparameters {run["params"]}')
+    graph3d.fidelity = graph_fidelity(grid.ids, removal.grid.ids, graph3d)
+    log(name, fidelity_summary(graph3d.fidelity, graph3d))
     if args.check:
-        require_valid(name, check_run(raw, view))
+        require_valid(name, check_run(exaca_graph, removal))
     path = os.path.join(args.out, name + '.npz')
-    traj.name, traj.params = name, run['params']
-    traj.save(path)
+    graph3d.name, graph3d.params = name, run['params']
+    graph3d.save(path)
     return path
 
 
@@ -63,7 +63,7 @@ def split_paths(paths, vtks):
         raise ValueError('the output directory is required')
     *sources, out = paths
     if out.endswith(('.pkl', '.npz', '.json', '.vtk')) or os.path.isfile(out):
-        raise ValueError(f'{out}: the output is a directory of run graphs; python -m extract.dataset builds dataset_NAME.pkl from it')
+        raise ValueError(f'{out}: the output is a directory of 3D graphs; python -m extract.dataset builds dataset_NAME.pkl from it')
     if any(s.endswith('.vtk') for s in sources):
         raise ValueError('VTK files go in --dataset, with --directory for their parameters')
     return sources, vtks, out
@@ -109,7 +109,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog='python -m extract.graph', description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('paths', nargs='*', metavar='source ... out',
-                        help='sources (ExaCA run directory or input json), then the output directory of the run graphs')
+                        help='sources (ExaCA run directory or input json), then the output directory of the 3D graphs')
     parser.add_argument('--dataset', nargs='+', default=[], metavar='VTK', help='ExaCA VTK files, with the parameters of '
                         'their rows in the --directory table (Data1.vtk: row Data1 or 1); the output directory may come last')
     parser.add_argument('--directory', metavar='TABLE', help='directory table (make_runs.py): with --dataset, the parameters '
@@ -133,7 +133,7 @@ def main(argv=None):
     else:
         results = [extract_run(task) for task in tasks]
     failed = [why for _, why in results if why]
-    print(f'{len(results) - len(failed)} run graphs -> {args.out}')
+    print(f'{len(results) - len(failed)} 3D graphs -> {args.out}')
     if failed:
         parser.exit(1, f'{parser.prog}: {len(failed)} runs not saved\n  ' + '\n  '.join(failed) + '\n')
 

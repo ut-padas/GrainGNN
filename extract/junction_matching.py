@@ -23,7 +23,7 @@ class Matching:
     matched: dict                    # jid in prev -> jid in cur
     ended: list                      # jids of prev with no successor
     started: list                    # jids of cur with no predecessor
-    changed: set                     # jids of prev whose successor has a different triple (track_stack does not read it)
+    changed: set                     # jids of prev whose successor has a different triple (build_graph3d does not read it)
 
 
 def distances(old, new, shape, periodic):
@@ -35,7 +35,7 @@ def distances(old, new, shape, periodic):
 
 def id_rows(triples, fill):
     """The id tuples as rows of one array, the shorter ones filled up with `fill` (an id none of them holds). A
-    triple has four ids where four grains meet in a slice graph built without cleanup."""
+    triple has four ids where four grains meet in a 2D graph built without cleanup."""
     width = max(map(len, triples))
     return np.array([triple + (fill,) * (width - len(triple)) for triple in triples])
 
@@ -57,7 +57,7 @@ def assign(old_jids, new_jids, cost):
 
 def match_by_triple(prev, cur):
     """Stage 1 of match_junctions: the junctions with the same triple in both layers. A triple found once in each
-    is a match; one found several times in a layer (the two junctions of a lens) is paired by distance.
+    is a match; one found several times in a layer (the two junctions of a two-sided grain) is paired by distance.
     Returns (matched: jid in prev -> jid in cur, jids of prev left over, jids of cur left over)."""
     prev_by_triple, cur_by_triple = defaultdict(list), defaultdict(list)
     for junction in prev.junctions.values():
@@ -70,7 +70,7 @@ def match_by_triple(prev, cur):
         news = cur_by_triple.get(triple, [])
         if len(olds) == 1 and len(news) == 1:
             matched[olds[0]] = news[0]
-        elif news:                                                         # the triple several times in a layer: a lens
+        elif news:                                                         # the triple several times in a layer: a two-sided grain
             cost = distances([prev.junctions[o] for o in olds], [cur.junctions[n] for n in news], cur.shape, cur.periodic)
             pairs = dict(assign(olds, news, cost))
             matched.update(pairs)
@@ -98,11 +98,11 @@ def match_changed(prev, cur, leftover_prev, leftover_cur, max_jump=None):
 
 
 def match_junctions(prev, cur, max_jump=None):
-    """Link the junctions of SliceGraph prev to those of SliceGraph cur (same shape and periodicity). Returns a
+    """Link the junctions of Graph2D prev to those of Graph2D cur (same shape and periodicity). Returns a
     Matching.
 
     Stage 1 matches by triple (match_by_triple). Stage 2 pairs the leftovers whose triples share two grains, by
-    minimum total distance (match_changed); max_jump (cells) optionally forbids pairs farther apart than that.
+    minimum total distance (match_changed); max_jump (voxels) optionally forbids pairs farther apart than that.
     """
     matched, leftover_prev, leftover_cur = match_by_triple(prev, cur)
     changed = dict(match_changed(prev, cur, leftover_prev, leftover_cur, max_jump))

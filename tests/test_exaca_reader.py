@@ -3,15 +3,15 @@ Run with pytest or `python tests/test_exaca_reader.py`."""
 import sys, os, json, shutil, pathlib, tempfile, importlib.util, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
-from test_stack_tracking import moving_seeds_stack
+from test_graph3d import moving_seeds_grid
 from extract.exaca_reader import read_directory, directory_runs, exaca_run, read_vtk, run_row
 
 TABLE = ['sim_num    epsilon    V    G    surface_site_frac    material    random_seed',
          'Data1    0.015    0.005    50000    0.005    SS316L.json    0',
          'Data2    0.002    0.558    1900000    0.005    IN718.json    1']
 EXACA_TYPES = {'int': '>i4', 'short': '>i2', 'float': '>f4'}                 # ExaCA's value types, as in BINARY files
-POINTS = '1 1 1 2\n1 1 2 2\n1 1 2 2\n1 1 1 2\n1 1 2 2\n1 1 2 2'          # GrainID on 4 x 3 x 2 points
-CELLS = '1 1 2\n1 2 2'                                                    # and in their 3 x 2 x 1 cells
+POINTS = '1 1 1 2\n1 1 2 2\n1 1 2 2\n1 1 1 2\n1 1 2 2\n1 1 2 2'              # GrainID on 4 x 3 x 2 points
+CELLS = '1 1 2\n1 2 2'                                                       # and in their 3 x 2 x 1 cells
 
 
 def skip_without_vtk(name):
@@ -71,7 +71,7 @@ def vtk_arrays(arrays, binary=False, data='POINT_DATA', per_line=None):
 
 
 def exaca_fields(shape=(5, 4, 6), seed=0):
-    """GrainID (int, some negative), LayerID (short) and Undercooling (float) of a small stack [z, y, x]."""
+    """GrainID (int, some negative), LayerID (short) and Undercooling (float) of a small grid [z, y, x]."""
     rng = np.random.default_rng(seed)
     n = int(np.prod(shape))
     return rng.integers(-40, 3000, n), rng.integers(0, 3, n), rng.integers(-80, 80, n) / 4
@@ -95,7 +95,7 @@ def table_layout(d, sep=None):
     """Run directories Data1, Data2 (input.json with epsilon 0.002, test.vtk), directory.csv next to them (columns
     joined by sep, default spaces) and the orientation csv."""
     for seed, name in enumerate(('Data1', 'Data2')):
-        run = write_exaca_run(os.path.join(d, name), moving_seeds_stack(speed=0.5, seed=seed), seed=seed)
+        run = write_exaca_run(os.path.join(d, name), moving_seeds_grid(speed=0.5, seed=seed), seed=seed)
         cfg = json.load(open(os.path.join(run, 'input.json')))
         cfg['Substrate'] = {'Epsilon': 0.002}
         json.dump(cfg, open(os.path.join(run, 'input.json'), 'w'))
@@ -107,7 +107,7 @@ def table_layout(d, sep=None):
 def flat_layout(d):
     """VTK files Data1.vtk, Data2.vtk next to directory.csv (spaces), no run directories; and the orientation csv."""
     for seed, name in enumerate(('Data1', 'Data2')):
-        run = write_exaca_run(os.path.join(d, 'src', name), moving_seeds_stack(speed=0.5, seed=seed), seed=seed)
+        run = write_exaca_run(os.path.join(d, 'src', name), moving_seeds_grid(speed=0.5, seed=seed), seed=seed)
         shutil.copy(os.path.join(run, 'test.vtk'), os.path.join(d, name + '.vtk'))
     with open(os.path.join(d, 'directory.csv'), 'w') as f:
         f.write('\n'.join(TABLE) + '\n')
@@ -166,7 +166,7 @@ def test_directory_table_rejects_bad_rows(tmp_path=None):
 
 
 def test_json_way(tmp_path=None):
-    d = write_exaca_run(os.path.join(str(tmp_path or tempfile.mkdtemp()), 'run7'), moving_seeds_stack(speed=0.5), seed=7)
+    d = write_exaca_run(os.path.join(str(tmp_path or tempfile.mkdtemp()), 'run7'), moving_seeds_grid(speed=0.5), seed=7)
     cfg = json.load(open(os.path.join(d, 'input.json')))
     cfg.update(MaterialFileName='/x/Inconel625.json', Substrate={'SurfaceSiteDensity': 0.074, 'Epsilon': 0.002})
     json.dump(cfg, open(os.path.join(d, 'input.json'), 'w'))
@@ -180,10 +180,10 @@ def test_json_way(tmp_path=None):
 
 
 def test_read_vtk(tmp_path=None):
-    ids = moving_seeds_stack(speed=0.5)
+    ids = moving_seeds_grid(speed=0.5)
     d = write_exaca_run(os.path.join(str(tmp_path or tempfile.mkdtemp()), 'run1'), ids, seed=1)
-    field = read_vtk(os.path.join(d, 'test.vtk'))
-    assert np.array_equal(field.ids, ids) and field.cell == 0.25 and field.dz == 0.25
+    grid = read_vtk(os.path.join(d, 'test.vtk'))
+    assert np.array_equal(grid.ids, ids) and grid.voxel_size == 0.25 and grid.dz == 0.25
 
 
 def test_read_vtk_point_and_cell_arrays(tmp_path=None):
@@ -198,10 +198,10 @@ def test_read_vtk_point_and_cell_arrays(tmp_path=None):
         for name, content in files.items():
             path = d / f'{data}_{name}.vtk'
             path.write_bytes(content)
-            field = read_vtk(path)                                                   # a Path
-            assert field.ids.shape == shape and field.ids.dtype == np.int32, (data, name)
-            assert np.array_equal(field.ids.ravel(), ids) and field.source == str(path), (data, name)
-            assert abs(field.cell - 1.0) < 1e-12 and abs(field.dz - 0.4) < 1e-12, (data, name)
+            grid = read_vtk(path)                                                   # a Path
+            assert grid.ids.shape == shape and grid.ids.dtype == np.int32, (data, name)
+            assert np.array_equal(grid.ids.ravel(), ids) and grid.source == str(path), (data, name)
+            assert abs(grid.voxel_size - 1.0) < 1e-12 and abs(grid.dz - 0.4) < 1e-12, (data, name)
     path = d / 'flat.vtk'                                                            # one layer of points: its cells
     path.write_bytes(vtk_header((4, 3, 1)) + vtk_arrays([('GrainID', 'int', np.arange(6))], data='CELL_DATA'))
     assert np.array_equal(read_vtk(path).ids, np.arange(6).reshape(1, 2, 3))
@@ -217,9 +217,9 @@ def test_read_vtk_binary_and_several_arrays(tmp_path=None):
         path = d / f'several{binary}.vtk'
         path.write_bytes(vtk_header(shape[::-1], binary) + vtk_arrays(arrays, binary))
         for name, values in (('GrainID', grain), ('LayerID', layer), ('Undercooling', np.trunc(under))):
-            field = read_vtk(path, name)
-            assert field.ids.dtype == np.int32 and np.array_equal(field.ids, values.reshape(shape)), (binary, name)
-            assert field.ids.flags.writeable and field.cell == 0.25 and field.dz == 0.25
+            grid = read_vtk(path, name)
+            assert grid.ids.dtype == np.int32 and np.array_equal(grid.ids, values.reshape(shape)), (binary, name)
+            assert grid.ids.flags.writeable and grid.voxel_size == 0.25 and grid.dz == 0.25
         expect(IOError, read_vtk, path, 'PhaseID', text="['LayerID', 'GrainID', 'Undercooling']")
         both = d / f'both{binary}.vtk'                                               # cell arrays, then point arrays
         both.write_bytes(vtk_header(shape[::-1], binary)
@@ -253,8 +253,8 @@ def test_read_vtk_spacing_units(tmp_path=None):
                               ('0.4 0.4 0.8', 0.4, 0.8)):                                              # um
         path = d / 'spacing.vtk'
         path.write_bytes(vtk_header((2, 2, 2), spacing=spacing) + vtk_arrays([('GrainID', 'int', np.arange(8))]))
-        field = read_vtk(path)
-        assert field.cell == cell and field.dz == dz, spacing
+        grid = read_vtk(path)
+        assert grid.voxel_size == cell and grid.dz == dz, spacing
 
 
 def test_read_vtk_rejects_bad_files(tmp_path=None):
@@ -303,8 +303,8 @@ def test_read_vtk_like_the_vtk_package(tmp_path=None):
         path.write_bytes(vtk_header(shape[::-1], binary) + vtk_arrays(arrays, binary))
         for name, _, _ in arrays:
             ids, (sx, _, sz) = vtk_package_ids(path, name)
-            field = read_vtk(path, name)
-            assert np.array_equal(field.ids, ids) and field.cell == sx * 1e6 and field.dz == sz * 1e6, (binary, name)
+            grid = read_vtk(path, name)
+            assert np.array_equal(grid.ids, ids) and grid.voxel_size == sx * 1e6 and grid.dz == sz * 1e6, (binary, name)
     kinds = {'char': vtk.VTK_CHAR, 'signed char': vtk.VTK_SIGNED_CHAR, 'unsigned char': vtk.VTK_UNSIGNED_CHAR,
              'short': vtk.VTK_SHORT, 'unsigned short': vtk.VTK_UNSIGNED_SHORT, 'int': vtk.VTK_INT,
              'unsigned int': vtk.VTK_UNSIGNED_INT, 'long': vtk.VTK_LONG, 'unsigned long': vtk.VTK_UNSIGNED_LONG,
@@ -337,8 +337,8 @@ def test_read_vtk_like_the_vtk_package(tmp_path=None):
         assert path.read_bytes().count(b'METADATA') == 4
         for name in list(kinds) + ['cells only']:
             ids, (sx, _, sz) = vtk_package_ids(path, name, cells=name == 'cells only')
-            field = read_vtk(path, name)
-            assert np.array_equal(field.ids, ids) and field.cell == sx * 1e6 and field.dz == sz * 1e6, (binary, name)
+            grid = read_vtk(path, name)
+            assert np.array_equal(grid.ids, ids) and grid.voxel_size == sx * 1e6 and grid.dz == sz * 1e6, (binary, name)
         expect(IOError, read_vtk, path, 'vectors')                                   # not one value per point
 
 

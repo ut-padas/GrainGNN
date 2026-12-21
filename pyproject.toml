@@ -1,4 +1,4 @@
-# Installs the `extract` package only (run graphs and GrainGNN training samples from ExaCA stacks).
+# Installs the `extract` package only (3D graphs and GrainGNN training samples from ExaCA runs).
 # The training scripts at the repository root are not packaged; see requirements*.txt for them.
 [build-system]
 requires = ["setuptools>=61"]
@@ -7,7 +7,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "graingnn-extract"
 version = "0.1.0"
-description = "GrainGNN training samples from ExaCA grain-id stacks"
+description = "GrainGNN training samples from ExaCA runs"
 readme = "extract/README.md"
 requires-python = ">=3.9"
 dependencies = ["numpy>=1.24", "scipy>=1.10"]

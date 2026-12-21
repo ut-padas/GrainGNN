@@ -1,21 +1,47 @@
-"""From a cleaned slice to junctions and traced boundaries.
+"""From a cleaned layer to junctions and traced boundaries.
 
-Corner (i, j) is the grid vertex shared by cells (i,j), (i+1,j), (i,j+1), (i+1,j+1); it sits at (x, y) = (j+0.5, i+0.5)
-and has the flat index i * W + j. A grain boundary runs along cell edges, so it is a chain of unit segments between
+Corner (i, j) is the grid vertex shared by voxels (i,j), (i+1,j), (i,j+1), (i+1,j+1); it sits at (x, y) = (j+0.5, i+0.5)
+and has the flat index i * W + j. A grain boundary runs along voxel edges, so it is a chain of unit segments between
 neighbouring corners.
 
 boundary_segments   the unit segments as a graph on corners, each carrying the pair of grains it separates
 junction_corners    corners whose 2x2 block holds three or more distinct ids, with those ids; each is one junction
 trace_edges         walk the segment graph from junction to junction; every walk is one edge
 find_junctions      junction_corners + trace_edges
-Each works on the whole slice at once; the tables they pass on are in network_types.
+Each works on the whole layer at once; the tables they pass on are defined first.
 """
+from typing import NamedTuple
 import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import depth_first_order
 from .periodic_grid import roll, wrap_delta, image_near, ranges
-from .slice_cleanup import corner_blocks
-from .network_types import SegmentGraph, JunctionTable, EdgeTable
+from .voxel_cleanup import corner_blocks
+
+
+class SegmentGraph(NamedTuple):
+    """The unit boundary segments of a layer as half-edges on corners: every segment once from each end."""
+    offsets: np.ndarray          # (H * W + 1,) corner c leaves the half-edges offsets[c]:offsets[c + 1]
+    source: np.ndarray           # (2N,) corner a half-edge leaves
+    target: np.ndarray           # (2N,) corner it reaches
+    reverse: np.ndarray          # (2N,) the half-edge of the same segment from the other end
+    pair: np.ndarray             # (2N, 2) the two grains the segment separates (sorted)
+
+
+class JunctionTable(NamedTuple):
+    """The junctions of a layer, one per junction corner; a junction id is a row."""
+    corners: np.ndarray          # (J,) flat index of the corner of each junction, in raster order
+    ids: np.ndarray              # (J, 4) the distinct grain ids meeting there (sorted), filled up with -1
+    pos_corner: np.ndarray       # (J, 2) (x, y) of the corner
+
+
+class EdgeTable(NamedTuple):
+    """The traced boundaries of a layer; an edge id is a row."""
+    j1: np.ndarray               # (E,) junction the walk left
+    j2: np.ndarray               # (E,) junction it reached
+    pair: np.ndarray             # (E, 2) the two grains the boundary separates (sorted)
+    offsets: np.ndarray          # (E + 1,) edge k has the path points[offsets[k]:offsets[k + 1]]
+    points: np.ndarray           # (P, 2) corner points (x, y) of all paths, each unwrapped relative to its start
+    chord: np.ndarray            # (E, 2) from the corner position of j1 to the image of that of j2 the path reaches
 
 
 def boundary_segments(S, periodic):
@@ -24,19 +50,19 @@ def boundary_segments(S, periodic):
     Every unit segment is held as two half-edges, one leaving either of its corners. A corner leaves 0 half-edges
     inside a grain, 2 on a boundary and 3 at a junction (4 only where cleanup is off or left a defect; trace_edges
     abandons the walk there). The half-edges of a corner are ordered: horizontal segments before vertical ones, each
-    kind by the raster position of the cell it bounds. trace_edges numbers and orients the edges by this order.
+    kind by the raster position of the voxel it bounds. trace_edges numbers and orients the edges by this order.
     """
     H, W = S.shape
     below = roll(S, -1, 0, periodic)
     right = roll(S, -1, 1, periodic)
-    # The bottom edge of cell (i, j) is a boundary segment when the cell below differs; it joins corner (i, j-1)
+    # The bottom edge of voxel (i, j) is a boundary segment when the voxel below differs; it joins corner (i, j-1)
     # to corner (i, j). On a non-periodic axis a segment whose corner would fall outside the image is skipped.
     i, j = np.nonzero((S != below) & (below >= 0))
     left = (j - 1) % W if periodic[0] else j - 1
     keep = left >= 0
     first, second = [i[keep] * W + left[keep]], [i[keep] * W + j[keep]]
     pairs = [np.stack([S[i, j], below[i, j]], 1)[keep]]
-    # The right edge of cell (i, j) is a boundary segment when the cell to the right differs; it joins
+    # The right edge of voxel (i, j) is a boundary segment when the voxel to the right differs; it joins
     # corner (i-1, j) to corner (i, j).
     i, j = np.nonzero((S != right) & (right >= 0))
     upper = (i - 1) % H if periodic[1] else i - 1
@@ -59,7 +85,7 @@ def boundary_segments(S, periodic):
 
 
 def junction_corners(blocks):
-    """The corners whose 2x2 block (blocks, shape (H, W, 4)) holds three or more distinct ids and no outside cell.
+    """The corners whose 2x2 block (blocks, shape (H, W, 4)) holds three or more distinct ids and no outside voxel.
     Returns (corners, ids): the flat indices of the corners in raster order; ids[n] lists the distinct ids of corner
     n in ascending order, a triple after cleanup, and is filled up with -1."""
     a, b, c, d = (blocks[..., k] for k in range(4))
@@ -85,7 +111,7 @@ def follow_walks(seg, starts, start_rank, corner_jid):
     reached = seg.target
     onward = 2 * seg.offsets[reached] + 1 - seg.reverse
     passes = (corner_jid[reached] < 0) & (seg.offsets[reached + 1] - seg.offsets[reached] == 2)
-    passes[passes] = seg.target[onward[passes]] != seg.source[passes]     # leads back only on a periodic axis two cells long
+    passes[passes] = seg.target[onward[passes]] != seg.source[passes]     # leads back only on a periodic axis two voxels long
     # Depth-first order from a chain of extra nodes, link k leading to starts[k] and then to link k + 1, lists
     # each walk as one run of half-edges, in walking order.
     chain = np.stack([starts, n_half + 1 + np.arange(len(starts))], 1).ravel()
@@ -151,15 +177,15 @@ def trace_edges(junctions, segments, shape, periodic):
     begin, length, first, j1, j2 = begin[is_edge], length[is_edge], first[is_edge], j1[is_edge], j2[is_edge]
 
     offsets, points = walk_points(seg, walked, begin, length, shape, periodic)
-    chord = image_near(junctions.pos_raw[j2] - junctions.pos_raw[j1], points[offsets[1:] - 1] - points[offsets[:-1]],
+    chord = image_near(junctions.pos_corner[j2] - junctions.pos_corner[j1], points[offsets[1:] - 1] - points[offsets[:-1]],
                        shape, periodic)
     return EdgeTable(j1=j1, j2=j2, pair=seg.pair[first], offsets=offsets, points=points, chord=chord)
 
 
 def find_junctions(S, periodic):
-    """Junctions and edges of a cleaned slice: (JunctionTable, EdgeTable). Every junction corner is a junction,
+    """Junctions and edges of a cleaned layer: (JunctionTable, EdgeTable). Every junction corner is a junction,
     numbered in raster order, at the corner's position."""
     corners, ids = junction_corners(corner_blocks(S, periodic))
     i, j = np.divmod(corners, S.shape[1])
-    junctions = JunctionTable(corners=corners, ids=ids, pos_raw=np.stack([j + 0.5, i + 0.5], 1))
+    junctions = JunctionTable(corners=corners, ids=ids, pos_corner=np.stack([j + 0.5, i + 0.5], 1))
     return junctions, trace_edges(junctions, boundary_segments(S, periodic), S.shape, periodic)
