@@ -4,7 +4,7 @@ A sample is the state of one layer k with the labels of layer k + span, in the a
 graph_datastruct.GrainHeterograph so that train.py and data_loader.py read it unchanged:
   features   grain: x, y, z, area, cosx, sinx, cosz, sinz, span, darea     joint: x, y, z, <run parameters>, span, dx, dy
   targets    grain: darea (x20)                                            joint: dx, dy (x5)
-  events     grain_event  1 for a grain without cells at k + span
+  events     grain_event  1 for a grain without voxels at k + span
              edge_event   by what joins the two junctions of the edge at k + span:
                             1     a boundary between another pair of grains, both grains of the old pair still there
                                   (a neighbour switch)
@@ -12,11 +12,11 @@ graph_datastruct.GrainHeterograph so that train.py and data_loader.py read it un
                                   was eliminated (the grain event covers that)
                             -100  none, or one of the two junctions is gone (NO_EDGE)
              edge         change of the straight edge length (x2.5); the new length counts negative through a switch
-  masks      grain: has cells at k.  joint: exists at k and k + span with the same triple.  edge: edge_event >= 0.
+  masks      grain: has voxels at k.  joint: exists at k and k + span with the same triple.  edge: edge_event >= 0.
   edges      grain -> joint (push) and joint -> grain (pull) for the three grains of every junction, weighted by
              the junction-to-centroid distance; joint -> joint (connect) in both directions, weighted by the
              straight length.
-Units: positions in the unit square (cells / image size), area as a fraction of the layer, z and span as
+Units: positions in the unit square (voxels / image size), area as a fraction of the layer, z and span as
 fractions of Z_RANGE_UM (the height of the paper's trajectories: 120 frames of 0.4 um). The run parameters are
 scaled by their features (features.py; default G, V as in the paper). Displacements are the shortest periodic
 difference, edge lengths those of the edge vectors, and positions stay in the unit square.
@@ -24,6 +24,7 @@ vertex2joint names the grains 1..G (row + 1, in the row order of the Graph3D); `
 history columns (darea, dx, dy) hold the change over the previous span, zero for a junction that was not there and
 where k < span. A junction that is gone at k + span carries the legacy signature target -5 * (x, y), i.e. a zero
 next row, and has mask 0.
+'joint' is the name of a junction in this layout and in the models; the rest of the package says junction.
 One span per run, chosen by the paper's rule unless given (calibrate_span).
 """
 import numpy as np
@@ -64,7 +65,7 @@ def new_sample(span, names=PARAM_FEATURES):
 
 
 def span_choices(dz, n_layers, choices_um=SPAN_CHOICES_UM):
-    """The paper's span choices converted to layers of spacing dz, those shorter than the stack."""
+    """The paper's span choices converted to layers of spacing dz, those shorter than the grid."""
     layers = sorted({max(1, int(round(um / dz))) for um in choices_um})
     return [s for s in layers if s < n_layers] or [1]
 
@@ -131,12 +132,13 @@ def junction_state(prep, k, k_prev, values, span_feature):
     present, n_params = prep.present[k], len(values)
     joint = np.zeros((prep.pos.shape[1], 4 + n_params + len(HISTORY['joint'])))
     joint[present, 0:2] = prep.pos[k, present]               # x, y
-    joint[:, 2] = prep.z[k]                                    # z, the run parameters and span on every row, present or not
+    joint[:, 2] = prep.z[k]                                  # z, the run parameters and span on every row, present or not
     joint[:, 3:3 + n_params] = values
     joint[:, 3 + n_params] = span_feature
     if k_prev is not None:
         same = prep.present[k] & prep.present[k_prev]
-        joint[same, -2:] = SCALING['joint'] * unit_delta(prep.pos[k, same], prep.pos[k_prev, same], prep.graph3d.periodic)   # dx, dy
+        moved = unit_delta(prep.pos[k, same], prep.pos[k_prev, same], prep.graph3d.periodic)
+        joint[same, -2:] = SCALING['joint'] * moved            # dx, dy
     return joint
 
 
@@ -168,7 +170,8 @@ def edges_joining(prep, k):
     graph3d = prep.graph3d
     rows = graph3d.edges_of(k)
     joined = {}
-    for ends, pair, length in zip(graph3d.edge_junctions[rows].tolist(), graph3d.edge_pair[rows].tolist(), edge_lengths(prep, k).tolist()):
+    ends_of, pairs = graph3d.edge_junctions[rows].tolist(), graph3d.edge_pair[rows].tolist()
+    for ends, pair, length in zip(ends_of, pairs, edge_lengths(prep, k).tolist()):
         joined.setdefault(frozenset(ends), {})[tuple(pair)] = length
     return joined
 
@@ -226,7 +229,8 @@ def layer_sample(prep, k, k_prev, span, names, values, span_feature):
     s.mask = {'grain': live.astype(int)[:, None], 'joint': joint_mask.astype(int)[:, None], 'edge': edge_mask}
     s.edge_index_dicts = {PUSH: push, PULL: push[::-1].copy(), CONNECT: connect}
     s.edge_weight_dicts = {PUSH: push_weight, PULL: push_weight, CONNECT: connect_weight}
-    s.vertex2joint = {int(j): tuple(prep.row_of[int(g)] + 1 for g in graph3d.triple[k, j]) for j in np.flatnonzero(prep.present[k])}
+    s.vertex2joint = {int(j): tuple(prep.row_of[int(g)] + 1 for g in graph3d.triple[k, j])
+                      for j in np.flatnonzero(prep.present[k])}
     s.edges = connect.T.tolist()
     s.gids = graph3d.gids.copy()
     return s
@@ -283,7 +287,7 @@ def build_samples(graph3d, G=None, R=None, span=None, stride=None, seed=None, z_
 
 
 def summary(samples, graph3d=None):
-    """Counts of the samples in one line; with the 3D graph, a second line of label statistics in pixels."""
+    """Counts of the samples in one line; with the 3D graph, a second line of label statistics in voxels."""
     if not samples:
         return 'no samples'
     joint_mask = np.concatenate([s.mask['joint'][:, 0] for s in samples]).astype(bool)
@@ -292,13 +296,13 @@ def summary(samples, graph3d=None):
     n_eliminated = int(np.concatenate([s.target_dicts['grain_event'] for s in samples]).sum())
     n_edges = lambda chosen: int(chosen.sum()) // 2                                # every edge is listed in both directions
     lines = [f'{len(samples)} samples, span {samples[0].span} layers; '
-             f'junction rows present {n_present}, masked in {joint_mask.sum()} ({100 * joint_mask.sum() / max(n_present, 1):.1f}%); '
+             f'junctions present {n_present}, masked in {joint_mask.sum()} ({100 * joint_mask.sum() / max(n_present, 1):.1f}%); '
              f'grain eliminations {n_eliminated}; '
              f'edges {len(edge_event) // 2}: switching {n_edges(edge_event == 1)}, kept {n_edges(edge_event == 0)}, '
              f'gone {n_edges(edge_event < 0)}']
     if graph3d is not None:
-        px = SCALING['joint'] / np.array([graph3d.shape[1], graph3d.shape[0]])         # one cell along x and y, as a target
-        moved = np.abs(np.concatenate([s.target_dicts['joint'] for s in samples])[joint_mask]) / px
-        lines.append(f'|dx|,|dy| of masked-in junctions: RMS {np.sqrt((moved ** 2).mean()):.2f} px, median {np.median(moved):.1f}, '
-                     f'p99 {np.percentile(moved, 99):.1f}, max {moved.max():.1f}')
+        voxel = SCALING['joint'] / np.array([graph3d.shape[1], graph3d.shape[0]])         # one voxel along x and y, as a target
+        moved = np.abs(np.concatenate([s.target_dicts['joint'] for s in samples])[joint_mask]) / voxel
+        lines.append(f'|dx|,|dy| of masked-in junctions: RMS {np.sqrt((moved ** 2).mean()):.2f} voxels, '
+                     f'median {np.median(moved):.1f}, p99 {np.percentile(moved, 99):.1f}, max {moved.max():.1f}')
     return '\n'.join(lines)

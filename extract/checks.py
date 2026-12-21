@@ -1,9 +1,9 @@
 """Validity checks of the extracted graph structure.
 
-check_graph2d        a Graph2D against its cleaned image (more than graph2d.validate)
-check_graph3d   the arrays of a Graph3D against each other
-check_run          an extracted run: its 2D graphs, the graph of ExaCA's own voxels and the saved 3D graph
-check_samples      samples against the Graph3D they were cut from
+check_graph2d    a Graph2D against its cleaned image (more than graph2d.validate)
+check_graph3d    the arrays of a Graph3D against each other
+check_run        an extracted run: its 2D graphs, the graph of ExaCA's own voxels and the saved 3D graph
+check_samples    samples against the Graph3D they were cut from
 Each returns its violations, one line per kind with the count and the first place; an empty list means valid.
 The commands raise Invalid with them (--check, require_valid).
 """
@@ -15,7 +15,7 @@ from scipy.sparse.csgraph import connected_components as graph_components
 from .periodic_grid import roll, wrap_point, image_near, connected_components, offset, unit_delta
 from .voxel_cleanup import corner_blocks, corner_degree
 from .boundary_tracing import junction_corners
-from .graph2d import MAX_SHIFT                   # cells from the corner to a refined junction
+from .graph2d import MAX_SHIFT                   # voxels from the corner to a refined junction
 from .graph3d import REPORT_KEYS, NONE2
 from .fidelity import side_walks
 from .samples import NO_EDGE, PUSH, PULL, CONNECT
@@ -67,7 +67,7 @@ def at_junction(k, j):
 
 
 def apart(a, b, shape, periodic, tol=TOL):
-    """True where the points a and b are more than tol cells apart (or not finite)."""
+    """True where the points a and b are more than tol voxels apart (or not finite)."""
     return ~(np.hypot(*np.moveaxis(offset(a, b, shape, periodic), -1, 0)) <= tol)
 
 
@@ -94,9 +94,9 @@ def euler_ok(V, E, F, periodic):
 
 # ---------------------------------------------------------------------------------------------------- one layer
 
-def side_cells(path, shape, periodic):
-    """The cells on the two sides of every unit segment of a corner path: (cells a, cells b, horizontal), cells as
-    (rows, columns); None when a step is not one cell side."""
+def side_voxels(path, shape, periodic):
+    """The voxels on the two sides of every unit segment of a corner path: (voxels a, voxels b, horizontal), voxels as
+    (rows, columns); None when a step is not one voxel side."""
     H, W = shape
     steps, mid = np.diff(path, axis=0), (path[1:] + path[:-1]) / 2
     horizontal = np.abs(steps[:, 0]) == 1
@@ -125,10 +125,10 @@ def graph2d_junctions(graph, found, blocks):
         owner[jn.corner] = jn.jid
         i, j = jn.corner
         found.add('junction corner where its grains do not meet', set(blocks[i, j].tolist()) != set(triple), at)
-        found.add('junction not at its corner', apart(jn.pos_raw, (j + 0.5, i + 0.5), shape, periodic), at)
-        found.add('junction position outside the layer', not (inside(jn.pos, shape) and inside(jn.pos_raw, shape)), at)
+        found.add('junction not at its corner', apart(jn.pos_corner, (j + 0.5, i + 0.5), shape, periodic), at)
+        found.add('junction position outside the layer', not (inside(jn.pos, shape) and inside(jn.pos_corner, shape)), at)
         found.add('junction position far from its corner',
-                  apart(jn.pos, jn.pos_raw, shape, periodic, MAX_SHIFT + TOL), at)
+                  apart(jn.pos, jn.pos_corner, shape, periodic, MAX_SHIFT + TOL), at)
         mine = [eid for eid in jn.edges if eid in edges and jn.jid in (edges[eid].j1, edges[eid].j2)]
         found.add('junction degree not 3', len(jn.edges) != 3 or len(mine) != 3, at)
         found.add('junction without one edge per pair of its grains', len(triple) == 3 and len(mine) == 3
@@ -140,7 +140,7 @@ def graph2d_junctions(graph, found, blocks):
 
 def graph2d_edges(graph, found, owner):
     """The edges of check_graph2d. Returns (used (2, H, W): the edges on the side below [0] and right [1] of every
-    cell, around: grain -> the edges whose pair holds it)."""
+    voxel, around: grain -> the edges whose pair holds it)."""
     S, shape, periodic, junctions = graph.cleaned, graph.shape, graph.periodic, graph.junctions
     H, W = shape
     owner_of = np.full((H, W), -1)                       # owner as an array, -1: no junction
@@ -164,33 +164,33 @@ def graph2d_edges(graph, found, owner):
         found.add('edge length differs from its path', edge.length_path != len(edge.path) - 1, at)
         along = edge.path[-1] - edge.path[0]
         found.add('edge chord differs from its junctions',
-                  differ(edge.length, np.hypot(*image_near(b.pos_raw - a.pos_raw, along, shape, periodic))), at)
+                  differ(edge.length, np.hypot(*image_near(b.pos_corner - a.pos_corner, along, shape, periodic))), at)
         found.add('edge vector differs from its junctions',
                   differ(edge.vector, image_near(b.pos - a.pos, along, shape, periodic)).any(), at)
-        sides = side_cells(edge.path, shape, periodic)
+        sides = side_voxels(edge.path, shape, periodic)
         if sides is None:
-            found.add('edge path not along cell sides', True, at)
+            found.add('edge path not along voxel sides', True, at)
             continue
         i, j = np.round(edge.path[:, 1] - 0.5).astype(int) % H, np.round(edge.path[:, 0] - 0.5).astype(int) % W
         junction_at = owner_of[i, j]                     # the junction at every corner of the path
         found.add('edge path not from junction to junction', junction_at[0] != edge.j1 or junction_at[-1] != edge.j2, at)
         found.add('edge path through a junction', junction_at[1:-1] >= 0, at)
-        cells_a, cells_b, horizontal = sides
-        ids = np.sort(np.stack([S[cells_a], S[cells_b]]), 0)
+        voxels_a, voxels_b, horizontal = sides
+        ids = np.sort(np.stack([S[voxels_a], S[voxels_b]]), 0)
         found.add('edge path not between its two grains', (ids[0] != edge.pair[0]) | (ids[1] != edge.pair[1]), at)
-        np.add.at(used, (1 - horizontal.astype(int), *cells_a), 1)
+        np.add.at(used, (1 - horizontal.astype(int), *voxels_a), 1)
     return used, around
 
 
 def graph2d_coverage(graph, found, used, beyond, is_side):
-    """The coverage of check_graph2d; beyond, is_side: the cell below [0] and to the right [1] of every cell, and
+    """The coverage of check_graph2d; beyond, is_side: the voxel below [0] and to the right [1] of every voxel, and
     whether a boundary lies between the two."""
     S = graph.cleaned
     lone = [grain.gid for grain in graph.grains.values() if not grain.edges]
     exempt = np.stack([np.isin(S, lone) | np.isin(other, lone) for other in beyond])
-    at_side = lambda d, i, j: f'{"below" if d == 0 else "right of"} cell ({i}, {j})'
-    found.add('boundary cell side on no edge', is_side & ~exempt & (used == 0), at_side)
-    found.add('cell side on two edges', used > 1, at_side)
+    at_side = lambda d, i, j: f'{"below" if d == 0 else "right of"} voxel ({i}, {j})'
+    found.add('boundary voxel side on no edge', is_side & ~exempt & (used == 0), at_side)
+    found.add('voxel side on two edges', used > 1, at_side)
 
 
 def is_cycle(grain, edges, mine):
@@ -206,12 +206,12 @@ def graph2d_grains(graph, found, around, beyond, is_side):
     """The grains of check_graph2d; around as graph2d_edges returns it, beyond and is_side as in graph2d_coverage."""
     S, shape, periodic = graph.cleaned, graph.shape, graph.periodic
     junctions, edges, grains = graph.junctions, graph.edges, graph.grains
-    ids, cells = np.unique(S, return_counts=True)
-    area = dict(zip(ids.tolist(), cells.tolist()))
+    ids, voxels = np.unique(S, return_counts=True)
+    area = dict(zip(ids.tolist(), voxels.tolist()))
     walls = [gid for gid in area if gid not in grains]
     found.add('id of the image without a grain', len(walls) > (0 if all(periodic) else 1),
               f'id {walls[0]}' if walls else '')
-    found.add('grain without cells', len(set(grains) - set(area)))
+    found.add('grain without voxels', len(set(grains) - set(area)))
     labels, n_pieces = connected_components(S, periodic)
     piece_grain = np.empty(n_pieces, S.dtype)
     piece_grain[labels.ravel()] = S.ravel()
@@ -223,7 +223,7 @@ def graph2d_grains(graph, found, around, beyond, is_side):
         neighbours.setdefault(b, set()).add(a)
     for grain in grains.values():
         at = f'grain {grain.gid}'
-        found.add('grain area differs from its cells', grain.area != area.get(grain.gid, 0), at)
+        found.add('grain area differs from its voxels', grain.area != area.get(grain.gid, 0), at)
         found.add('grain in several pieces', pieces[grain.gid] > 1, at)
         found.add('grain neighbours differ from the image', set(grain.neighbours) != neighbours.get(grain.gid, set()), at)
         found.add('two-sided flag differs from the neighbours', bool(grain.two_sided) != (len(grain.neighbours) == 2), at)
@@ -231,7 +231,7 @@ def graph2d_grains(graph, found, around, beyond, is_side):
         found.add('grain boundary not one closed cycle', not closed, at)
         if not grain.junctions:
             centroid = np.argwhere(S == grain.gid).mean(0)[::-1] if grain.gid in area else np.full(2, np.nan)
-            found.add('grain centroid differs from its cells', apart(grain.centroid, centroid, shape, periodic), at)
+            found.add('grain centroid differs from its voxels', apart(grain.centroid, centroid, shape, periodic), at)
         elif closed and grain.junctions[0] in junctions:                 # every junction along the edge from the one before
             forward = [[1] if edges[eid].j1 == jid else [-1] for jid, eid in zip(grain.junctions, grain.edges)]
             steps = np.array([edges[eid].vector for eid in grain.edges]) * forward
@@ -249,7 +249,8 @@ def graph2d_network(graph, found):
     found.add('edges and junctions not trivalent', 2 * E != 3 * V, f'{V} junctions, {E} edges')
     found.add('Euler count', not euler_ok(V, E, F, graph.periodic), f'{V} junctions, {E} edges, {F} faces')
     triples = Counter(tuple(jn.triple) for jn in junctions.values())
-    counts = dict(junctions=V, edges=E, grains=len(grains), lenses=sum(len(grain.neighbours) == 2 for grain in grains.values()),
+    counts = dict(junctions=V, edges=E, grains=len(grains),
+                  two_sided=sum(len(grain.neighbours) == 2 for grain in grains.values()),
                   enclosed=len(grains) - F, duplicate_triples=sum(n > 1 for n in triples.values()))
     for key, n in counts.items():
         found.add(f'report {key} differs from the graph', report.get(key) != n)
@@ -261,13 +262,13 @@ def check_graph2d(graph):
     """Violations of a Graph2D against its cleaned image, the groups from junctions on each in its graph2d_<group>.
 
     corners     no corner of four boundaries
-    junctions   three distinct grains, which are the grains of the cells around its corner; every junction corner
-                of the image in one junction; raw position at the corner, refined position within MAX_SHIFT of it;
+    junctions   three distinct grains, which are the grains of the voxels around its corner; every junction corner
+                of the image in one junction; corner position at that corner, refined position within MAX_SHIFT of it;
                 three edges, one for every pair of its grains
-    edges       two different junctions; a path of cell sides from a corner of one to a corner of the other with
+    edges       two different junctions; a path of voxel sides from a corner of one to a corner of the other with
                 the edge's two grains on its sides; length_path, length and vector as defined in graph2d
-    coverage    every boundary cell side of the image lies on exactly one edge or around a grain without junctions
-    grains      the ids of the image; area = cells; one 4-connected piece; neighbours = the ids sharing a cell side;
+    coverage    every boundary voxel side of the image lies on exactly one edge or around a grain without junctions
+    grains      the ids of the image; area = voxels; one 4-connected piece; neighbours = the ids sharing a voxel side;
                 junctions and edges one closed cycle through all its edges, whose vectors sum to zero; centroid as
                 defined in graph2d
     network     2 E = 3 V, Euler count, the report's counts, the valid flag
@@ -277,7 +278,7 @@ def check_graph2d(graph):
     blocks = corner_blocks(S, periodic)
     found.add('corner of four boundaries', (corner_degree(blocks) == 4) & (blocks.min(-1) >= 0),
               lambda i, j: f'corner ({i}, {j})')
-    beyond = roll(S, -1, 0, periodic), roll(S, -1, 1, periodic)                     # the cell below, the cell to the right
+    beyond = roll(S, -1, 0, periodic), roll(S, -1, 1, periodic)                     # the voxel below, the voxel to the right
     is_side = np.stack([(S != other) & (other >= 0) for other in beyond])           # a boundary between the two
     owner = graph2d_junctions(graph, found, blocks)
     used, around = graph2d_edges(graph, found, owner)
@@ -303,16 +304,16 @@ class Layers:
         self.graph3d = graph3d
         K, G, J = self.K, self.G, self.J = len(graph3d.valid), len(graph3d.gids), graph3d.triple.shape[1]
         self.present, self.alive = graph3d.present(), graph3d.alive()                       # (K, J) junctions, (K, G) grains
-        self.edge_layer = np.repeat(np.arange(K), np.diff(graph3d.edge_offsets))         # (E,) layer of every edge row
-        self.edge_ends = graph3d.edge_junctions.clip(0, max(J - 1, 0))                       # (E, 2) edge_junctions, safe to index with
+        self.edge_layer = np.repeat(np.arange(K), np.diff(graph3d.edge_offsets))            # (E,) layer of every edge row
+        self.edge_ends = graph3d.edge_junctions.clip(0, max(J - 1, 0))                       # (E, 2) safe to index with
         self.triple_rows = grain_rows(graph3d.gids, graph3d.triple)                         # (K, J, 3), -1: no grain
         self.pair_rows = grain_rows(graph3d.gids, graph3d.edge_pair)                        # (E, 2), -1: no grain
-        a, b = np.where(self.pair_rows >= 0, self.pair_rows, G).T                     # the wall as G
+        a, b = np.where(self.pair_rows >= 0, self.pair_rows, G).T                           # the wall as G
         self.n_pairs = (G + 1) ** 2
         self.pair_code = a * (G + 1) + b                                              # (E,) the two grains as one number
         self.pair_key = self.edge_layer * self.n_pairs + self.pair_code               # (E,) with the layer
         self.ends_key = self.edge_ends.min(1) * J + self.edge_ends.max(1)             # (E,) the two junctions as one number
-        self.has_edge = np.zeros((K, G), bool)                                        # (K, G) the grain is in the pair of an edge
+        self.has_edge = np.zeros((K, G), bool)  # (K, G) the grain is in the pair of an edge
         for rows in self.pair_rows.T:
             self.has_edge[self.edge_layer[rows >= 0], rows[rows >= 0]] = True
         self.lone = self.alive & ~self.has_edge                                       # (K, G) grains without junctions
@@ -328,7 +329,7 @@ class Layers:
         return f'layer {k} edge {e - self.graph3d.edge_offsets[k]}'
 
     def alive_or_wall(self, k, rows):
-        """Grain rows (-1: the wall) have cells in layer k."""
+        """Grain rows (-1: the wall) have voxels in layer k."""
         return np.where(rows >= 0, self.alive[k, rows.clip(0)], True)
 
 
@@ -336,7 +337,7 @@ def shape_violations(graph3d):
     """What keeps the arrays of a Graph3D from being checked ([] when nothing)."""
     K, G, J, E = len(graph3d.valid), len(graph3d.gids), np.shape(graph3d.triple)[1], len(graph3d.edge_junctions)
     shapes = dict(report=(K, len(REPORT_KEYS)), theta=(G, 2), area=(K, G), centroid=(K, G, 2), n_sides=(K, G),
-                  pos=(K, J, 2), pos_raw=(K, J, 2), triple=(K, J, 3), edge_offsets=(K + 1,),
+                  pos=(K, J, 2), pos_corner=(K, J, 2), triple=(K, J, 3), edge_offsets=(K + 1,),
                   edge_junctions=(E, 2), edge_pair=(E, 2), edge_len_path=(E,), edge_vector=(E, 2))
     wrong = [name for name, shape in shapes.items() if np.shape(getattr(graph3d, name)) != shape]
     if wrong:
@@ -350,21 +351,21 @@ def shape_violations(graph3d):
 
 
 def check_junctions(layers, found):
-    """A junction has three distinct grains with cells and a position in every layer it exists in, nothing in the
+    """A junction has three distinct grains with voxels and a position in every layer it exists in, nothing in the
     others, and those layers are consecutive; at most one of its grains changes per layer."""
     graph3d, present, triple = layers.graph3d, layers.present, layers.graph3d.triple
-    blank = (triple == -1).all(-1) & np.isnan(graph3d.pos).all(-1) & np.isnan(graph3d.pos_raw).all(-1)
+    blank = (triple == -1).all(-1) & np.isnan(graph3d.pos).all(-1) & np.isnan(graph3d.pos_corner).all(-1)
     found.add('absent junction with grains or a position', ~present & ~blank, at_junction)
     found.add('junction without three distinct sorted grains',
-              present & ~((triple[..., 0] >= 0) & (triple[..., 0] < triple[..., 1]) & (triple[..., 1] < triple[..., 2])), at_junction)
+              present & ~((triple[..., 0] < triple[..., 1]) & (triple[..., 1] < triple[..., 2])), at_junction)
     known = (layers.triple_rows >= 0) | (triple == layers.wall if layers.wall is not None else False)
     found.add('junction of an id that is no grain', (present[..., None] & ~known).any(-1), at_junction)
     dead = ~layers.alive_or_wall(np.arange(layers.K)[:, None, None], layers.triple_rows)      # (K, J, 3)
-    found.add('junction of a grain without cells', present & dead.any(-1), at_junction)
+    found.add('junction of a grain without voxels', present & dead.any(-1), at_junction)
     found.add('junction position outside the layer',
-              present & ~(inside(graph3d.pos, graph3d.shape) & inside(graph3d.pos_raw, graph3d.shape)), at_junction)
+              present & ~(inside(graph3d.pos, graph3d.shape) & inside(graph3d.pos_corner, graph3d.shape)), at_junction)
     found.add('junction position far from its corner',
-              present & apart(graph3d.pos, graph3d.pos_raw, graph3d.shape, graph3d.periodic, MAX_SHIFT + TOL), at_junction)
+              present & apart(graph3d.pos, graph3d.pos_corner, graph3d.shape, graph3d.periodic, MAX_SHIFT + TOL), at_junction)
     starts = present & ~np.vstack([np.zeros_like(present[:1]), present[:-1]])
     found.add('junction not in one run of consecutive layers', starts.sum(0) != 1, lambda j: f'junction {j}')
     shared = (triple[1:, :, :, None] == triple[:-1, :, None, :]).sum((-1, -2))
@@ -373,23 +374,25 @@ def check_junctions(layers, found):
 
 
 def check_edges(layers, found):
-    """Every edge joins two different junctions present in its layer, by a vector that is the difference of their positions up to
-    whole boxes, and separates two grains that meet at both. Returns
+    """Every edge joins two different junctions present in its layer, by a vector that is the difference of their
+    positions up to whole boxes, and separates two grains that meet at both. Returns
     (ok: the edges that do, place (E, end, grain of the pair): where that grain stands in the triple of that end)."""
     graph3d, at, edge_layer = layers.graph3d, layers.at_edge, layers.edge_layer
     ends, pair = layers.edge_ends, graph3d.edge_pair
-    in_range = (ends == graph3d.edge_junctions).all(1)                                       # edge_ends is edge_junctions where in range
+    in_range = (ends == graph3d.edge_junctions).all(1)              # edge_ends is edge_junctions where in range
     found.add('edge junction out of range', ~in_range, at)
     both_present = in_range & layers.present[edge_layer[:, None], ends].all(1)
     found.add('edge at an absent junction', in_range & ~both_present, at)
     found.add('edge from a junction to itself', in_range & (ends[:, 0] == ends[:, 1]), at)
     found.add('edge pair not two sorted grains', ~(pair[:, 0] < pair[:, 1]), at)
     whole = (graph3d.edge_len_path >= 1) & (graph3d.edge_len_path == np.round(graph3d.edge_len_path))
-    found.add('edge length not a whole number of cell sides', ~whole, at)
+    found.add('edge length not a whole number of voxel sides', ~whole, at)
+    vector = graph3d.edge_vector
     between = graph3d.pos[edge_layer, ends[:, 1]] - graph3d.pos[edge_layer, ends[:, 0]]
     found.add('edge vector differs from its junctions',
-              both_present & differ(graph3d.edge_vector, image_near(between, graph3d.edge_vector, graph3d.shape, graph3d.periodic)).any(1), at)
-    same = graph3d.triple[edge_layer[:, None], ends][:, :, :, None] == pair[:, None, None, :]     # (E, end, triple member, pair grain)
+              both_present & differ(vector, image_near(between, vector, graph3d.shape, graph3d.periodic)).any(1), at)
+    # (E, end, triple member, pair grain)
+    same = graph3d.triple[edge_layer[:, None], ends][:, :, :, None] == pair[:, None, None, :]
     meet = same.any(2).all((1, 2))
     found.add('edge between grains that do not meet at its junctions', both_present & ~meet, at)
     ok = both_present & meet & (pair[:, 0] < pair[:, 1]) & (ends[:, 0] != ends[:, 1])
@@ -448,9 +451,10 @@ def check_grains(layers, found):
     """Areas fill the layer; absent grains carry nothing; the centroid of a grain lies in the layer."""
     graph3d, alive, at = layers.graph3d, layers.alive, layers.at_grain
     H, W = graph3d.shape
-    cells = (H - 2 * (not graph3d.periodic[1])) * (W - 2 * (not graph3d.periodic[0]))       # without the wall
-    found.add('grain areas do not fill the layer', (graph3d.area.sum(1) != cells) | (graph3d.area < 0).any(1), at_layer)
-    found.add('absent grain with sides or a centroid', ~alive & ((graph3d.n_sides != 0) | ~np.isnan(graph3d.centroid).all(-1)), at)
+    voxels = (H - 2 * (not graph3d.periodic[1])) * (W - 2 * (not graph3d.periodic[0]))       # without the wall
+    found.add('grain areas do not fill the layer', (graph3d.area.sum(1) != voxels) | (graph3d.area < 0).any(1), at_layer)
+    found.add('absent grain with sides or a centroid',
+              ~alive & ((graph3d.n_sides != 0) | ~np.isnan(graph3d.centroid).all(-1)), at)
     found.add('grain centroid outside the layer', alive & ~inside(graph3d.centroid, graph3d.shape), at)
 
 
@@ -485,7 +489,7 @@ def boundary_rings(layers, k):
     edge, grain, backwards, start = side_walks(layers.edge_ends[here], layers.pair_rows[here], layers.J)
     origin = graph3d.pos[k, layers.edge_ends[here][edge, backwards]]                     # the junction every side starts at
     vector = graph3d.edge_vector[here][edge] * (1 - 2 * backwards)[:, None]              # and the way to the next one
-    step = np.roll(vector, 1, 0)                                                      # the way to it from the one before
+    step = np.roll(vector, 1, 0)                                                         # the way to it from the one before
     step[start] = 0
     count = np.diff(np.r_[start, len(edge)])
     first = np.repeat(start, count)
@@ -509,7 +513,8 @@ def check_centroids(layers, found):
         if wraps:
             mean[..., axis] %= size
     found.add('grain centroid differs from its junctions',
-              graph3d.valid[:, None] & layers.has_edge & layers.alive & apart(graph3d.centroid, mean, graph3d.shape, graph3d.periodic),
+              graph3d.valid[:, None] & layers.has_edge & layers.alive
+              & apart(graph3d.centroid, mean, graph3d.shape, graph3d.periodic),
               layers.at_grain)
 
 
@@ -520,7 +525,7 @@ def check_report(layers, found):
     # every triple of a layer once, with its first junction and the number of junctions that hold it
     _, first, holders = np.unique(np.column_stack([kk, graph3d.triple[kk, jj]]), axis=0, return_index=True, return_counts=True)
     counts = dict(junctions=present.sum(1), edges=np.diff(graph3d.edge_offsets), grains=alive.sum(1),
-                  lenses=(alive & (graph3d.n_sides == 2)).sum(1), enclosed=layers.lone.sum(1),
+                  two_sided=(alive & (graph3d.n_sides == 2)).sum(1), enclosed=layers.lone.sum(1),
                   duplicate_triples=np.bincount(kk[first[holders > 1]], minlength=layers.K))
     for key, count in counts.items():
         found.add(f'report {key} differs from the arrays', graph3d.report[:, REPORT_KEYS.index(key)] != count, at_layer)
@@ -546,7 +551,7 @@ def implied_grain_events(layers):
 
 def implied_switches(layers):
     """The switch events that the arrays imply, as event_rows: an edge of layer k - 1 whose pair has no edge in
-    layer k while both grains still have cells."""
+    layer k while both grains still have voxels."""
     graph3d, K, J = layers.graph3d, layers.K, layers.J
     edge_layer = layers.edge_layer
     after = (edge_layer + 1).clip(max=K - 1)
@@ -591,8 +596,8 @@ def check_supported(layers, found):
 def check_graph3d(graph3d, supported=True):
     """Violations among the arrays of a Graph3D, each group in its check_<group>.
 
-    junctions   three distinct grains with cells in the layer, a position in the layer, the refined one within
-                MAX_SHIFT of the raw one; consecutive layers, at most one grain changed per layer; nothing elsewhere
+    junctions   three distinct grains with voxels in the layer, a position in the layer, the refined one within
+                MAX_SHIFT of the corner one; consecutive layers, at most one grain changed per layer; nothing elsewhere
     edges       an edge joins two different junctions of its layer and separates two grains that meet at both; its
                 vector is the difference of their positions up to whole boxes
     network     in valid layers: three edges per junction, one for every pair of its grains; the edges of every grain
@@ -602,7 +607,7 @@ def check_graph3d(graph3d, supported=True):
     sides       n_sides counts the neighbours across the edges (and the grains without junctions inside)
     centroids   in valid layers the edge vectors around a grain sum to zero and its centroid is the mean of the
                 polygon's junctions along them
-    report      junctions, edges, grains, lenses, enclosed, duplicate_triples as counted from the arrays
+    report      junctions, edges, grains, two_sided, enclosed, duplicate_triples as counted from the arrays
     events      exactly those implied by the arrays (definitions in graph3d)
     supported   what GrainGNN represents: in valid layers every grain has at least three sides and none comes back;
                 a layer may be invalid with a sound network (its grains are all dead)
@@ -635,7 +640,8 @@ def check_run(exaca_graph, removal):
 
 # ---------------------------------------------------------------------------------------------------- samples
 
-GRAIN_STATE = ['x', 'y', 'area', 'cosx', 'sinx', 'cosz', 'sinz', 'darea']     # grain features of the group grains; z and span: heights
+# grain features of the group grains; z and span: heights
+GRAIN_STATE = ['x', 'y', 'area', 'cosx', 'sinx', 'cosz', 'sinz', 'darea']
 
 
 def layout_violation(s, layers):
@@ -683,7 +689,8 @@ def edge_lengths(layers, k, positions):
     graph3d = layers.graph3d
     here = graph3d.edges_of(k)
     a, b = layers.edge_ends[here].T
-    between = image_near(positions[k, b] - positions[k, a], graph3d.edge_vector[here] / graph3d.shape[::-1], (1, 1), graph3d.periodic)
+    vector = graph3d.edge_vector[here] / graph3d.shape[::-1]
+    between = image_near(positions[k, b] - positions[k, a], vector, (1, 1), graph3d.periodic)
     return np.hypot(*between.T)
 
 
@@ -693,7 +700,7 @@ def expected_edges(layers, k, n, stays, positions):
     graph3d = layers.graph3d
     here, later = graph3d.edges_of(k), graph3d.edges_of(n)
     junctions = layers.edge_ends[here]
-    ends_k, ends_n = layers.ends_key[here], layers.ends_key[later]                    # the two junctions of every edge as one number
+    ends_k, ends_n = layers.ends_key[here], layers.ends_key[later]  # the two junctions of every edge as one number
     edge_k = ends_k * layers.n_pairs + layers.pair_code[here]                         # and with its two grains
     edge_n = ends_n * layers.n_pairs + layers.pair_code[later]
     kept = stays[junctions].all(1) & np.isin(ends_k, ends_n)
@@ -800,7 +807,8 @@ def check_sample(layers, found, s, at, positions, z_range_um):
         found.add('push weight differs from the 3D graph', differ(weight[PUSH][:, 0], dist), lambda i: of_junction(push[1, i]))
     found.add('pull edges are not the push edges reversed', index[PULL].shape != index[PUSH].shape
               or (index[PULL] != index[PUSH][::-1]).any() or differ(weight[PULL], weight[PUSH]).any(), at)
-    vertex2joint = {int(j): tuple(int(r) + 1 for r in layers.triple_rows[k, j]) for j in junctions}     # sample grain ids: row + 1
+    # sample grain ids: row + 1
+    vertex2joint = {int(j): tuple(int(r) + 1 for r in layers.triple_rows[k, j]) for j in junctions}
     found.add('vertex2joint differs from the 3D graph', getattr(s, 'vertex2joint', None) != vertex2joint, at)
     found.add('gids differ from the 3D graph', not np.array_equal(s.gids, graph3d.gids), at)
 

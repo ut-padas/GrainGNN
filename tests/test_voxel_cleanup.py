@@ -12,7 +12,7 @@ def test_components_join_across_periodic_seams_only():
 
 
 def flood_labels(S, periodic):
-    """Pieces of equal id by a flood fill from every cell in raster order."""
+    """Pieces of equal id by a flood fill from every voxel in raster order."""
     H, W = S.shape; lab = np.full((H, W), -1); n = 0
     for i0 in range(H):
         for j0 in range(W):
@@ -49,10 +49,10 @@ def test_one_repaint_leaves_no_island():
         assert (C != S).sum() <= n and np.array_equal(C[~island_mask(S, periodic)], S[~island_mask(S, periodic)])
 
 
-def test_remove_islands_keeps_largest_piece_and_single_cell_grains():
+def test_remove_islands_keeps_largest_piece_and_single_voxel_grains():
     S = np.ones((12, 12), np.int32); S[:, 6:] = 2
-    S[2:4, 8:10] = 1                                                          # 4-cell piece of grain 1 inside grain 2
-    S[9, 1] = 3                                                               # a grain that is one cell: not an island
+    S[2:4, 8:10] = 1                                                          # 4-voxel piece of grain 1 inside grain 2
+    S[9, 1] = 3                                                               # a grain that is one voxel: not an island
     C, n = remove_islands(S, (False, False))
     assert n == 4 and (C[2:4, 8:10] == 2).all() and C[9, 1] == 3
     assert (C[:, :6] != 2).all() and (C[:, 6:] == 2).all()
@@ -64,7 +64,7 @@ def test_island_across_periodic_seam_is_one_piece():
     C, n = remove_islands(S, (False, False)); assert n == 10 and (C[:, -1] == 2).all() and (C[:, :2] == 1).all()
 
 
-def test_the_wall_keeps_its_cells_and_takes_none():
+def test_the_wall_keeps_its_voxels_and_takes_none():
     S = np.ones((10, 12), np.int32); S[:, 6:-1] = 2
     S[:, 0] = S[:, -1] = 0                                                    # one walled axis: two wall strips
     S[4, 1] = 2                                                               # an island of 2 against the wall
@@ -76,8 +76,8 @@ def test_the_wall_keeps_its_cells_and_takes_none():
 def test_split_bad_corners_does_not_wrap_on_a_walled_axis():
     A, B, C, D = 1, 2, 3, 4
     S = np.full((6, 6), D, np.int32); S[0, :] = B; S[1:5, 0] = C; S[0, 0] = A; S[5, :] = A
-    # corner (0, 0) has degree 4. Clipped windows: A at (0, 0) has no support and is the cell to change.
-    # A wrapped window would count row 5 for cell (0, 0) and change cell (1, 0) instead.
+    # corner (0, 0) has degree 4. Clipped windows: A at (0, 0) has no support and is the voxel to change.
+    # A wrapped window would count row 5 for voxel (0, 0) and change voxel (1, 0) instead.
     out, n = split_bad_corners(S, (False, False))
     assert n == 1 and out[0, 0] != A and out[1, 0] == C and (out[5, :] == A).all()
     blk = corner_blocks(out, (False, False)); assert not ((corner_degree(blk) == 4) & (blk.min(-1) >= 0)).any()

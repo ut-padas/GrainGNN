@@ -14,8 +14,8 @@ from extract.samples import build_samples
 PER = (True, True)
 
 
-def painted_cell_by_cell(S, dead, periodic, wall_id=None):
-    """paint_dead one cell at a time: each shell of dead cells takes the commonest id among its live neighbours,
+def painted_voxel_by_voxel(S, dead, periodic, wall_id=None):
+    """paint_dead one voxel at a time: each shell of dead voxels takes the commonest id among its live neighbours,
     the lowest on a tie."""
     S = S.copy(); H, W = S.shape
     while np.isin(S, dead).any():
@@ -45,13 +45,13 @@ def test_paint_takes_the_commonest_live_neighbour_lowest_id_on_a_tie():
     for case in range(40):
         periodic = (bool(case & 1), bool(case & 2))
         S = rng.integers(0, 12, (rng.integers(6, 20), rng.integers(6, 20)))
-        S = np.kron(S, np.ones((2, 2), int)) if case % 3 else S                # blocks two cells wide: several shells
+        S = np.kron(S, np.ones((2, 2), int)) if case % 3 else S                # blocks two voxels wide: several shells
         dead = rng.choice(12, rng.integers(1, 5), replace=False).tolist()
         wall = 11 if case & 4 else None
-        assert (paint_dead(S, dead, periodic, wall) == painted_cell_by_cell(S, dead, periodic, wall)).all(), case
+        assert (paint_dead(S, dead, periodic, wall) == painted_voxel_by_voxel(S, dead, periodic, wall)).all(), case
 
 
-def test_paint_dead_hands_cells_to_neighbours_only():
+def test_paint_dead_hands_voxels_to_neighbours_only():
     S = voronoi_image(seeds()); G0 = build_graph2d(S)
     g = max(G0.grains.values(), key=lambda x: x.area).gid
     P = paint_dead(S, [g], PER)
@@ -66,21 +66,21 @@ def test_paint_dead_hands_cells_to_neighbours_only():
 
 def test_schedule_is_lens_onset_or_first_gap():
     ids, g = shrinking_grid(layers=8)
-    exaca_graph = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    exaca_graph = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     r = exaca_graph.gids.tolist().index(g)
     k_low = next(k for k in range(exaca_graph.n_layers) if exaca_graph.area[k, r] > 0 and exaca_graph.n_sides[k, r] <= 2)
     sched = dead_schedule(exaca_graph)
     assert sched[g] == k_low and all(sched[x] == exaca_graph.n_layers for x in exaca_graph.gids.tolist() if x != g)
-    assert schedule_kinds(exaca_graph, sched) == dict(few_sides=1, gap=0, came_in=0, no_cells=0, never=len(exaca_graph.gids) - 1)
+    assert schedule_kinds(exaca_graph, sched) == dict(few_sides=1, gap=0, came_in=0, no_voxels=0, never=len(exaca_graph.gids) - 1)
     # a grain missing from one middle layer only is dead from that layer on
     other = max((x for x in exaca_graph.gids.tolist() if x != g), key=lambda x: exaca_graph.area[0, exaca_graph.gids.tolist().index(x)])
     ids2 = ids.copy(); ids2[3] = paint_dead(ids2[3], [other], PER)
-    sched2 = dead_schedule(build_graph3d(VoxelGrid(ids=ids2, cell=1.0, dz=1.0)))
+    sched2 = dead_schedule(build_graph3d(VoxelGrid(ids=ids2, voxel_size=1.0, dz=1.0)))
     assert sched2[other] == 3
 
 
 def test_removal_shows_the_elimination_at_the_onset():
-    ids, g = shrinking_grid(layers=8); grid = VoxelGrid(ids=ids, cell=1.0, dz=1.0)
+    ids, g = shrinking_grid(layers=8); grid = VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0)
     exaca_graph = build_graph3d(grid)
     graph3d, kept, sched, painted, _ = remove_unsupported_grains(grid, exaca_graph=exaca_graph)
     k0 = sched[g]
@@ -88,8 +88,8 @@ def test_removal_shows_the_elimination_at_the_onset():
     assert len(graph3d.events_of('two_sided')) == 0 and len(graph3d.events_of('enclosed')) == 0
     elim = graph3d.events_of('eliminate')
     assert len(elim) == 1 and elim[0]['grain'] == g and elim[0]['k'] == k0 and elim[0]['n'] >= 3
-    has_cells = (ids == g).reshape(len(ids), -1).any(1)
-    assert ((painted > 0) == (has_cells & (np.arange(len(ids)) >= k0))).all()
+    has_voxels = (ids == g).reshape(len(ids), -1).any(1)
+    assert ((painted > 0) == (has_voxels & (np.arange(len(ids)) >= k0))).all()
     assert painted.tolist() == (kept.ids != ids).reshape(len(ids), -1).sum(1).tolist()
     r = graph3d.gids.tolist().index(g)
     assert (graph3d.area[:, r] > 0).tolist() == [k < k0 for k in range(graph3d.n_layers)]
@@ -106,7 +106,7 @@ def test_removal_ends_where_every_grain_is_dead():
     bands = np.where(np.arange(start.shape[2]) < start.shape[2] // 3, g, g + 1000) * np.ones_like(start[0])
     for last in (bands, np.full_like(start[0], g)):
         ids = np.concatenate([start, np.stack([last] * 3)])
-        graph3d, kept, sched, painted, _ = remove_unsupported_grains(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+        graph3d, kept, sched, painted, _ = remove_unsupported_grains(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
         assert graph3d.valid.tolist() == [True] * 8 + [False] * 3
         assert (kept.ids[8:] == ids[8:]).all() and not painted[8:].any()
         assert check_graph3d(graph3d) == []
@@ -116,14 +116,14 @@ def test_removal_ends_where_every_grain_is_dead():
 
 
 def test_removal_drops_a_grain_that_comes_in():
-    """A grain without cells in the first layers is dead from the layer it comes in: GrainGNN brings no grain in."""
+    """A grain without voxels in the first layers is dead from the layer it comes in: GrainGNN brings no grain in."""
     pts = seeds()
     S = voronoi_image(pts[:-1])
     new = len(pts)
     ids = np.stack([S] * 3 + [voronoi_image(pts)] * 3)
     assert not (ids[:3] == new).any() and (ids[3:] == new).any()
-    exaca_graph = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
-    graph3d, kept, sched, painted, _ = remove_unsupported_grains(VoxelGrid(ids=ids, cell=1.0, dz=1.0), exaca_graph=exaca_graph)
+    exaca_graph = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
+    graph3d, kept, sched, painted, _ = remove_unsupported_grains(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0), exaca_graph=exaca_graph)
     before, after = exaca_graph.present()[2], exaca_graph.present()[3]
     assert exaca_graph.n_junctions == before.sum() + (after & ~before).sum(), 'a junction that starts gets its own row'
     assert sched[new] == 3 and not (kept.ids == new).any()
@@ -144,7 +144,7 @@ def brick_grid():
 
 
 def test_removal_rebuilds_only_the_layers_the_painting_changed():
-    grid = VoxelGrid(ids=brick_grid(), cell=1.0, dz=1.0)
+    grid = VoxelGrid(ids=brick_grid(), voxel_size=1.0, dz=1.0)
     graphs2d = build_graphs2d(grid); exaca_graph = build_graph3d(grid, graphs2d=graphs2d)
     with count_builds() as alone:
         graph3d, kept, schedule, painted, _ = remove_unsupported_grains(grid, exaca_graph=exaca_graph)

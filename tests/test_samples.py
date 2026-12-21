@@ -13,7 +13,7 @@ from extract.samples import build_samples, calibrate_span, span_choices, summary
 
 def test_static_samples():
     S = voronoi_image(seeds()); ids = np.stack([S] * 6)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=0.5, dz=0.25))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=0.5, dz=0.25))
     samples = build_samples(graph3d, G=5.0, R=1.0, span=2)
     assert len(samples) == 4 and [s.physical_params['height'] for s in samples] == [0, 1, 2, 3]
     s = samples[0]; nG, J = len(graph3d.gids), graph3d.n_junctions
@@ -42,7 +42,7 @@ def test_static_samples():
 
 def test_run_parameters_on_the_junctions():
     S = voronoi_image(seeds()); ids = np.stack([S] * 6)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=0.5, dz=0.25))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=0.5, dz=0.25))
     base = build_samples(graph3d, G=5.0, R=1.0, span=2)
     eps = build_samples(graph3d, G=5.0, R=1.0, span=2, params={'epsilon': 0.002}, features=('G', 'V', 'epsilon'))
     s, e = base[2], eps[2]
@@ -63,7 +63,7 @@ def test_run_parameters_on_the_junctions():
 
 def test_parameters_of_the_run_graph_and_fitted_features():
     S = voronoi_image(seeds()); ids = np.stack([S] * 6)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=0.5, dz=0.25))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=0.5, dz=0.25))
     given = build_samples(graph3d, G=5.0, R=1.0, span=2, seed=3, params={'epsilon': 0.002}, features=('G', 'V', 'epsilon'))
     graph3d.name, graph3d.params = 'run1', {'G': 5.0, 'V': 1.0, 'seed': 3, 'epsilon': 0.002, 'material': 'a.json'}
     stored = build_samples(graph3d, span=2, features=('G', 'V', 'epsilon'))
@@ -77,14 +77,14 @@ def test_parameters_of_the_run_graph_and_fitted_features():
     assert np.allclose(s.feature_dicts['joint'][:, 3:7], [1, 1, 0, 0])
     over = build_samples(graph3d, span=2, params={'V': 2.0}, features=f)[0]            # a parameter replaced
     assert np.allclose(over.feature_dicts['joint'][:, 6], 0.5) and over.physical_params['R'] == 2.0
-    bare = build_samples(build_graph3d(VoxelGrid(ids=ids, cell=0.5, dz=0.25)), span=2, features=())[0]   # no run parameters
+    bare = build_samples(build_graph3d(VoxelGrid(ids=ids, voxel_size=0.5, dz=0.25)), span=2, features=())[0]   # no run parameters
     assert bare.features['joint'] == ['x', 'y', 'z', 'span', 'dx', 'dy'] and bare.physical_params == {'name': '', 'seed': 0, 'height': 0, 'run': {}}
 
 
 def test_drifting_samples_have_exact_labels_and_history():
     S = voronoi_image(seeds()); n = S.shape[0]
     ids = np.stack([np.roll(np.roll(S, k, 0), 2 * k, 1) for k in range(8)])
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     span = 3
     samples = build_samples(graph3d, 1.0, 1.0, span=span)
     assert [s.physical_params['height'] for s in samples] == [0, 1, 2, 3, 4]
@@ -102,7 +102,7 @@ def test_drifting_samples_have_exact_labels_and_history():
 
 def test_moving_seeds_samples_masks_and_events():
     ids = moving_seeds_grid(speed=0.5); n = ids.shape[1]
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     span = 3
     samples = build_samples(graph3d, 1.0, 1.0, span=span)
     n_switch = 0
@@ -133,7 +133,7 @@ def test_moving_seeds_samples_masks_and_events():
 
 def test_long_edges_keep_their_length():
     ids = few_grains_grid(); n = ids.shape[1]
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     assert graph3d.valid.all()
     length = [dict(zip(map(tuple, np.sort(graph3d.edge_junctions[graph3d.edges_of(k)], 1).tolist()),
                        (np.hypot(*graph3d.edge_vector[graph3d.edges_of(k)].T) / n).tolist())) for k in range(graph3d.n_layers)]
@@ -151,11 +151,11 @@ def test_long_edges_keep_their_length():
         assert (now[kept] > 0.5).any() and np.allclose(s.target_dicts['edge'][kept], 0.5 * SCALING['joint'] * change)
 
 
-def test_summary_gives_the_motion_in_cells_of_a_wide_box():
+def test_summary_gives_the_motion_in_voxels_of_a_wide_box():
     S = voronoi_image(seeds())
     wide = np.concatenate([S, S + S.max() + 1], axis=1)                # 120 x 240
-    ids = np.stack([np.roll(wide, k, 0) for k in range(6)])            # one cell per layer along y
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    ids = np.stack([np.roll(wide, k, 0) for k in range(6)])            # one voxel per layer along y
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     assert 'max 2.0' in summary(build_samples(graph3d, 2.0, 1.0, span=2), graph3d).splitlines()[1]
 
 
@@ -173,7 +173,7 @@ def test_calibrate_span_follows_the_legacy_rule():
 
 def test_samples_need_a_periodic_box():
     ids = np.stack([voronoi_image(seeds()) + 1] * 3)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0, periodic=(False, True)), wall_id=0)
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0, periodic=(False, True)), wall_id=0)
     try:
         build_samples(graph3d, 2.0, 1.0, span=1)
     except ValueError as err:
@@ -191,7 +191,7 @@ def test_samples_feed_the_model():
     except ImportError as err:
         print('skipped (', err, ')'); return
     ids = moving_seeds_grid(speed=0.5)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     samples = build_samples(graph3d, 2.0, 1.0, span=3, params={'epsilon': 0.002}, features=('G', 'V', 'epsilon'))
     ds = DynamicHeteroGraphTemporalSignal(samples); b = ds[0]
     hp = regressor(0); hp.features, hp.targets, hp.device, hp.metadata = samples[0].features, samples[0].targets, 'cpu', b.metadata()

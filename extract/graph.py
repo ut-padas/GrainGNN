@@ -1,7 +1,7 @@
 """python -m extract.graph <source> [<source> ...] <out dir> [options]      (graingnn-graph ... after pip install)
 
 One 3D graph per ExaCA run, <out dir>/<name>.npz: the junction graph, the run parameters as given, and what
-the graph loses when it is drawn back onto the cells.
+the graph loses when it is drawn back onto the voxels.
 A source is a run directory of exaca/make_runs.py or its input json. --dataset VTK ... with --directory TABLE takes
 VTK files and the parameters of their rows in the table.
 A run that cannot be read, or that fails --check, is not saved; the others are, and the command ends with an error.

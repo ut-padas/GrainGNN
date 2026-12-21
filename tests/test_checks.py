@@ -22,9 +22,9 @@ PUSH, PULL, CONNECT = EDGE_TYPES
 K0 = 30                                                   # the layer of the ExaCA grid that is corrupted
 
 
-def extract(ids, cell=1.0, dz=1.0, span=3):
-    """(exaca_graph, graph3d, ids after grain removal, samples) of a stack."""
-    grid = VoxelGrid(ids=np.ascontiguousarray(ids), cell=cell, dz=dz)
+def extract(ids, voxel_size=1.0, dz=1.0, span=3):
+    """(exaca_graph, graph3d, ids after grain removal, samples) of a voxel grid."""
+    grid = VoxelGrid(ids=np.ascontiguousarray(ids), voxel_size=voxel_size, dz=dz)
     exaca_graph = build_graph3d(grid)
     graph3d, kept, *_ = remove_unsupported_grains(grid, exaca_graph=exaca_graph)
     samples = build_samples(graph3d, 2.0, 1.0, span=span)
@@ -33,10 +33,10 @@ def extract(ids, cell=1.0, dz=1.0, span=3):
 
 @functools.lru_cache(None)
 def exaca():
-    """(ids, exaca_graph, graph3d, ids after grain removal, samples) of the ExaCA stack."""
+    """(ids, exaca_graph, graph3d, ids after grain removal, samples) of the ExaCA grid."""
     with np.load(os.path.join(os.path.dirname(__file__), 'data', 'exaca_48x48x60.npz')) as data:
-        ids, cell, dz = data['ids'].astype(np.int32), float(data['cell']), float(data['dz'])
-    return (ids, *extract(ids, cell, dz))
+        ids, voxel_size, dz = data['ids'].astype(np.int32), float(data['cell']), float(data['dz'])
+    return (ids, *extract(ids, voxel_size, dz))
 
 
 def stripes(n=40):
@@ -80,7 +80,7 @@ def test_exaca_stack_is_valid():
     assert {'eliminate', 'switch', 'two_sided', 'enclosed', 'appear'} <= set(exaca_graph.events['kind'])
     assert set(graph3d.events['kind']) == {'eliminate', 'switch'} and exaca_graph.valid.all() and graph3d.valid.all()
     report = dict(zip(REPORT_KEYS, exaca_graph.report.sum(0)))
-    assert report['island_cells'] and report['corner_cells'], 'the cleanup is exercised'
+    assert report['island_voxels'] and report['corner_voxels'], 'the cleanup is exercised'
     assert has(check_graph3d(exaca_graph), 'unsupported: grain with fewer than three sides')
     assert has(check_graph3d(exaca_graph), 'unsupported: grain present after being absent')
 
@@ -89,7 +89,7 @@ def test_walled_stack_is_valid():
     S = walled_image(periodic=False)                      # ids from 1; 0 is the wall
     for periodic in ((False, False), (False, True), (True, False)):
         assert check_graph2d(build_graph2d(S, periodic=periodic, wall_id=0)) == [], periodic
-        graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), cell=1.0, dz=1.0, periodic=periodic), wall_id=0)
+        graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), voxel_size=1.0, dz=1.0, periodic=periodic), wall_id=0)
         assert graph3d.valid.all() and check_graph3d(graph3d, supported=False) == [], periodic
 
 
@@ -98,11 +98,11 @@ def test_grains_without_junctions_are_valid():
     S[30:33, 3:6] = 5                                     # a grain inside one of them
     graph = build_graph2d(S)
     assert graph.valid and not graph.junctions and check_graph2d(graph) == []
-    graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), voxel_size=1.0, dz=1.0))
     assert check_graph3d(graph3d, supported=False) == []
     assert check_samples(build_samples(graph3d, 2.0, 1.0, span=1), graph3d) == []
     graph.grains[5].centroid = graph.grains[5].centroid + 1
-    assert has(check_graph2d(graph), 'grain centroid differs from its cells')
+    assert has(check_graph2d(graph), 'grain centroid differs from its voxels')
 
 
 def test_wrapping_grain_is_reported_and_its_layers_are_invalid():
@@ -112,7 +112,7 @@ def test_wrapping_grain_is_reported_and_its_layers_are_invalid():
     found = check_graph2d(graph)
     assert not graph.valid and len(found) == 3
     assert has(found, 'grain boundary not one closed cycle') and has(found, 'Euler count') and has(found, 'marked invalid')
-    graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=np.stack([S] * 3), voxel_size=1.0, dz=1.0))
     assert not graph3d.valid.any() and check_graph3d(graph3d) == []
     graph3d.valid[:] = True
     found = check_graph3d(graph3d)
@@ -152,7 +152,7 @@ def no_junction(t):
 
 def interrupt(t, j, k=K0):
     """Takes junction j out of layer k only."""
-    t.triple[k, j], t.pos[k, j], t.pos_raw[k, j] = -1, np.nan, np.nan
+    t.triple[k, j], t.pos[k, j], t.pos_corner[k, j] = -1, np.nan, np.nan
 
 
 def absent(t, k=K0):
@@ -163,7 +163,7 @@ def present(t, k=K0):
     return int(np.flatnonzero(t.area[k] > 0)[0])
 
 
-def lens_edge(t):
+def two_sided_edge(t):
     """An edge row whose two junctions hold the same three grains, and another pair of them."""
     layer = np.repeat(np.arange(t.n_layers), np.diff(t.edge_offsets))
     same = (t.triple[layer, t.edge_junctions[:, 0]] == t.triple[layer, t.edge_junctions[:, 1]]).all(1)
@@ -190,7 +190,7 @@ def fake_event(t, kind, k, grain):
     t.events = np.append(t.events, row)
 
 
-def test_trajectory_corruptions_are_caught():
+def test_graph3d_corruptions_are_caught():
     exaca_graph = copy.deepcopy(exaca()[1])
     assert check_graph3d(exaca_graph, supported=False) == []
     W = exaca_graph.shape[1]
@@ -201,22 +201,22 @@ def test_trajectory_corruptions_are_caught():
         ('absent junction with grains or a position', lambda t: put(t.pos, no_junction(t), 1.0)),
         ('junction without three distinct sorted grains', lambda t: put(t.triple, (K0, j0, 1), t.triple[K0, j0, 0])),
         ('junction of an id that is no grain', lambda t: put(t.triple, (K0, j0, 2), 10 ** 6)),
-        ('junction of a grain without cells',
+        ('junction of a grain without voxels',
          lambda t: put(t.triple, (K0, j0), sorted([*t.triple[K0, j0, :2].tolist(), int(t.gids[absent(t)])]))),
         ('junction position outside the layer', lambda t: put(t.pos, (K0, j0, 0), -3.0)),
-        ('junction position far from its corner', lambda t: put(t.pos, (K0, j0), (t.pos_raw[K0, j0] + 3) % W)),
+        ('junction position far from its corner', lambda t: put(t.pos, (K0, j0), (t.pos_corner[K0, j0] + 3) % W)),
         ('junction not in one run of consecutive layers', lambda t: interrupt(t, j1)),
         ('junction changes more than one grain in a layer', lambda t: put(t.triple, (K0, j1), t.triple[K0, unlike(t, j1)])),
         ('edge junction out of range', lambda t: put(t.edge_junctions, (e0, 0), t.n_junctions)),
         ('edge at an absent junction', lambda t: put(t.edge_junctions, (int(t.edge_offsets[no_junction(t)[0]]), 0), no_junction(t)[1])),
         ('edge from a junction to itself', lambda t: put(t.edge_junctions, (e0, 1), t.edge_junctions[e0, 0])),
         ('edge pair not two sorted grains', lambda t: put(t.edge_pair, e0, t.edge_pair[e0, ::-1].copy())),
-        ('edge length not a whole number of cell sides', lambda t: put(t.edge_len_path, e0, 2.5)),
+        ('edge length not a whole number of voxel sides', lambda t: put(t.edge_len_path, e0, 2.5)),
         ('edge vector differs from its junctions', lambda t: put(t.edge_vector, (e0, 0), t.edge_vector[e0, 0] + 0.5)),
         ('grain boundary does not close in the plane', lambda t: put(t.edge_vector, (e0, 0), t.edge_vector[e0, 0] + W)),
         ('edge between grains that do not meet at its junctions', lambda t: put(t.edge_pair, e0, (10 ** 6, 10 ** 6 + 1))),
         (('junction degree not 3', 'Euler count', 'report edges differs from the arrays'), lambda t: drop_edge(t, e0)),
-        ('junction without one edge per pair of its grains', lambda t: put(t.edge_pair, lens_edge(t)[0], lens_edge(t)[1])),
+        ('junction without one edge per pair of its grains', lambda t: put(t.edge_pair, two_sided_edge(t)[0], two_sided_edge(t)[1])),
         ('layer marked invalid with a sound network', lambda t: put(t.valid, K0, False)),
         ('grain areas do not fill the layer', lambda t: put(t.area, (K0, g0), t.area[K0, g0] + 1)),
         ('absent grain with sides or a centroid', lambda t: put(t.n_sides, (K0, absent(t)), 3)),
@@ -293,8 +293,8 @@ def run_through(graph):
                 return
 
 
-def far_cell(graph, gid):
-    """A cell of another grain that does not touch grain gid."""
+def far_voxel(graph, gid):
+    """A voxel of another grain that does not touch grain gid."""
     S = graph.cleaned
     near = sum(np.roll(S == gid, shift, axis) for shift in (1, -1) for axis in (0, 1)) + (S == gid)
     return tuple(np.argwhere(near == 0)[0])
@@ -309,7 +309,7 @@ def checkerboard(graph, corner):
 
 def test_slice_corruptions_are_caught():
     ids, exaca_graph = exaca()[:2]
-    k = int(np.flatnonzero(exaca_graph.report[:, REPORT_KEYS.index('lenses')] > 0)[0])
+    k = int(np.flatnonzero(exaca_graph.report[:, REPORT_KEYS.index('two_sided')] > 0)[0])
     graph = build_graph2d(ids[k])
     assert graph.valid and check_graph2d(graph) == []
     jid = next(j.jid for j in graph.junctions.values() if 3 < j.corner[0] < 40 and 3 < j.corner[1] < 40)
@@ -325,9 +325,9 @@ def test_slice_corruptions_are_caught():
         ('corner in two junctions', lambda g: setattr(J(g), 'corner', other(g).corner)),
         ('junction corner where its grains do not meet',
          lambda g: setattr(J(g), 'corner', (J(g).corner[0] + 2, J(g).corner[1] + 2))),
-        ('junction not at its corner', lambda g: setattr(J(g), 'pos_raw', J(g).pos_raw + 0.5)),
+        ('junction not at its corner', lambda g: setattr(J(g), 'pos_corner', J(g).pos_corner + 0.5)),
         ('junction position outside the layer', lambda g: setattr(J(g), 'pos', np.full(2, np.nan))),
-        ('junction position far from its corner', lambda g: setattr(J(g), 'pos', J(g).pos_raw + 3)),
+        ('junction position far from its corner', lambda g: setattr(J(g), 'pos', J(g).pos_corner + 3)),
         (('junction degree not 3', 'edge missing at its junction'), lambda g: J(g).edges.pop()),
         ('junction without one edge per pair of its grains',
          lambda g: setattr(g.edges[lens.edges[0]], 'pair', tuple(sorted(lens.neighbours)))),
@@ -340,24 +340,24 @@ def test_slice_corruptions_are_caught():
         ('edge chord differs from its junctions', lambda g: setattr(E(g), 'length', E(g).length + 0.5)),
         ('edge vector differs from its junctions', lambda g: setattr(E(g), 'vector', longer(g, 0.5))),
         ('grain boundary does not close in the plane', lambda g: setattr(E(g), 'vector', longer(g, g.shape[1]))),
-        ('edge path not along cell sides',
+        ('edge path not along voxel sides',
          lambda g: setattr(E(g), 'path', E(g).path + np.linspace(0, 0.5, len(E(g).path))[:, None])),
         ('edge path not from junction to junction', lambda g: setattr(E(g), 'path', E(g).path[:-1])),
         ('edge path through a junction', run_through),
-        (('boundary cell side on no edge', 'edges and junctions not trivalent', 'report edges differs from the graph'),
+        (('boundary voxel side on no edge', 'edges and junctions not trivalent', 'report edges differs from the graph'),
          lambda g: g.edges.pop(eid)),
-        ('cell side on two edges', lambda g: g.edges.update({10 ** 6: copy.copy(E(g))})),
+        ('voxel side on two edges', lambda g: g.edges.update({10 ** 6: copy.copy(E(g))})),
         ('id of the image without a grain', lambda g: g.grains.pop(gid)),
-        ('grain without cells', lambda g: g.grains.update({10 ** 6: copy.copy(Gr(g))})),
-        ('grain area differs from its cells', lambda g: setattr(Gr(g), 'area', Gr(g).area + 1)),
-        ('grain in several pieces', lambda g: put(g.cleaned, far_cell(g, gid), gid)),
+        ('grain without voxels', lambda g: g.grains.update({10 ** 6: copy.copy(Gr(g))})),
+        ('grain area differs from its voxels', lambda g: setattr(Gr(g), 'area', Gr(g).area + 1)),
+        ('grain in several pieces', lambda g: put(g.cleaned, far_voxel(g, gid), gid)),
         ('grain neighbours differ from the image', lambda g: Gr(g).neighbours.pop()),
         ('two-sided flag differs from the neighbours', lambda g: setattr(Gr(g), 'two_sided', not Gr(g).two_sided)),
         ('grain boundary not one closed cycle',
          lambda g: setattr(Gr(g), 'junctions', Gr(g).junctions[1:] + Gr(g).junctions[:1])),
         ('grain centroid differs from its junctions', lambda g: setattr(Gr(g), 'centroid', Gr(g).centroid + 1)),
         ('report junctions differs from the graph', lambda g: g.report.update(junctions=g.report['junctions'] + 1)),
-        ('report lenses differs from the graph', lambda g: g.report.update(lenses=0)),
+        ('report two_sided differs from the graph', lambda g: g.report.update(two_sided=0)),
         ('marked invalid', lambda g: setattr(g, 'valid', False)),
     ]
     caught(check_graph2d, lambda: copy.deepcopy(graph), cases)

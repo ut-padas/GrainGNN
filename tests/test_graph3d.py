@@ -39,7 +39,7 @@ def check_against_layers(graph3d, ids):
 
 def test_static_grid_keeps_its_junctions_and_has_no_events():
     S = voronoi_image(seeds()); ids = np.stack([S] * 4)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     check_against_layers(graph3d, ids)
     assert len(graph3d.events) == 0
     assert graph3d.n_junctions == 2 * len(np.unique(S))
@@ -49,8 +49,8 @@ def test_static_grid_keeps_its_junctions_and_has_no_events():
 
 def test_drifting_grid_keeps_every_junction():
     S = voronoi_image(seeds()); n = S.shape[0]
-    ids = np.stack([np.roll(np.roll(S, k, 0), 2 * k, 1) for k in range(6)])      # each layer moves by (2, 1) cells
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    ids = np.stack([np.roll(np.roll(S, k, 0), 2 * k, 1) for k in range(6)])      # each layer moves by (2, 1) voxels
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     check_against_layers(graph3d, ids)
     assert len(graph3d.events) == 0 and graph3d.present().all()
     step = np.diff(graph3d.pos, axis=0)
@@ -60,7 +60,7 @@ def test_drifting_grid_keeps_every_junction():
 def shrinking_grid(layers=8):
     """A Voronoi image in which one grain is eroded towards its seed until it is gone in the last layer."""
     pts = seeds(); S = voronoi_image(pts); n = S.shape[0]
-    g = int(np.argmax(np.bincount(S.ravel())))                                   # the largest grain
+    g = int(np.argmax(np.bincount(S.ravel())))                                     # the largest grain
     without = voronoi_image(np.delete(pts, g - 1, 0)); without[without >= g] += 1  # same ids, g absent
     yy, xx = np.mgrid[0:n, 0:n]; px, py = pts[g - 1]
     r = np.hypot((xx - px + n / 2) % n - n / 2, (yy - py + n / 2) % n - n / 2)
@@ -74,7 +74,7 @@ def shrinking_grid(layers=8):
 
 def test_shrinking_grain_is_eliminated_and_its_junctions_end():
     ids, g = shrinking_grid()
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     check_against_layers(graph3d, ids)
     assert graph3d.valid.all()
     elim = graph3d.events_of('eliminate')
@@ -118,7 +118,7 @@ def lost_pairs(graph3d):
 
 def test_moving_seeds_switches_match_lost_boundaries():
     ids = moving_seeds_grid(speed=0.5)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     check_against_layers(graph3d, ids)
     assert len(graph3d.events_of('eliminate')) == 0 and len(graph3d.events_of('appear')) == 0
     switches = graph3d.events_of('switch')
@@ -137,7 +137,7 @@ def test_moving_seeds_switches_match_lost_boundaries():
 
 def test_fast_seeds_overlapping_switches_keep_identities():
     ids = moving_seeds_grid(speed=1.5)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     check_against_layers(graph3d, ids)
     switches = graph3d.events_of('switch')
     assert len(switches) == lost_pairs(graph3d)
@@ -146,7 +146,7 @@ def test_fast_seeds_overlapping_switches_keep_identities():
 
 
 def test_changed_junctions_keep_two_grains_and_stay_within_max_jump():
-    graphs2d = build_graphs2d(VoxelGrid(ids=moving_seeds_grid(speed=1.5), cell=1.0, dz=1.0))
+    graphs2d = build_graphs2d(VoxelGrid(ids=moving_seeds_grid(speed=1.5), voxel_size=1.0, dz=1.0))
     changed = 0
     for prev, cur in zip(graphs2d, graphs2d[1:]):
         free, near = match_junctions(prev, cur), match_junctions(prev, cur, max_jump=2.0)
@@ -173,7 +173,7 @@ def test_boundary_with_the_wall_switches():
     for base, supported in ((slab, True), (halves, False)):
         at_wall = base.copy(); at_wall[:8, 4:8] = 3
         inside = at_wall.copy(); inside[:2] = base[:2]
-        grid = VoxelGrid(ids=np.stack([at_wall, at_wall, inside, inside]), cell=1.0, dz=1.0, periodic=(False, False))
+        grid = VoxelGrid(ids=np.stack([at_wall, at_wall, inside, inside]), voxel_size=1.0, dz=1.0, periodic=(False, False))
         graph3d = build_graph3d(grid, wall_id=0)
         switches = graph3d.events_of('switch')
         assert graph3d.valid.all() and len(switches) == 1 and switches[0]['k'] == 2
@@ -200,8 +200,8 @@ class count_builds:
         graph3d_module.build_graph2d = self.build
 
 
-def test_given_graphs_give_the_same_trajectory():
-    ids, _ = shrinking_grid(layers=6); grid = VoxelGrid(ids=ids, cell=1.0, dz=1.0)
+def test_given_graphs_give_the_same_graph3d():
+    ids, _ = shrinking_grid(layers=6); grid = VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0)
     graphs2d = build_graphs2d(grid)
     with count_builds() as built:
         graph3d = build_graph3d(grid, graphs2d=graphs2d)
@@ -214,7 +214,7 @@ def test_given_graphs_give_the_same_trajectory():
 def test_edge_vectors_are_those_of_the_slices():
     ids = few_grains_grid()
     n = ids.shape[1]
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     assert graph3d.valid.all() and graph3d.edge_vector.shape == graph3d.edge_junctions.shape
     for k in range(graph3d.n_layers):
         e = graph3d.edges_of(k)
@@ -232,7 +232,7 @@ def test_edge_vectors_are_those_of_the_slices():
 
 def test_save_load_roundtrip(tmp_path=None):
     ids, _ = shrinking_grid(layers=4)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=0.5, dz=0.25, z0=2.0, source='synthetic'))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=0.5, dz=0.25, z0=2.0, source='synthetic'))
     graph3d.name, graph3d.params = 'run1', {'G': 1.9, 'seed': 7, 'material': 'a.json'}
     path = os.path.join(tmp_path or os.environ.get('TMPDIR', '/tmp'), 'traj_test.npz')
     graph3d.save(path); back = Graph3D.load(path)
@@ -246,7 +246,7 @@ def test_save_load_roundtrip(tmp_path=None):
         assert np.array_equal(getattr(graph3d, name), getattr(back, name)), name
     assert np.allclose(graph3d.pos, back.pos, equal_nan=True)
     assert back.events.dtype == graph3d.events.dtype and len(back.events) == len(graph3d.events)
-    assert back.cell == 0.5 and back.dz == 0.25 and back.z0 == 2.0
+    assert back.voxel_size == 0.5 and back.dz == 0.25 and back.z0 == 2.0
     assert np.allclose(back.heights(), 2.0 + 0.25 * np.arange(4))
     with np.load(path) as data:                                     # saved elsewhere: one more report column, a smoothed copy
         saved = {name: data[name] for name in data.files}

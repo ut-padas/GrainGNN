@@ -4,12 +4,12 @@ build_graph2d(S) runs, in order:
   cleanup      voxel_cleanup.remove_islands and voxel_cleanup.split_bad_corners (reported, never silent)
   junctions    boundary_tracing.find_junctions: one junction per junction corner, traced edges
   positions    refine_junctions: intersect lines fitted to the start of the incident boundary paths
-  grains       build_grains: polygon cycle, area (cells), centroid (mean of junction positions), neighbours
+  grains       build_grains: polygon cycle, area (voxels), centroid (mean of junction positions), neighbours
   validation   every junction degree 3, every grain one closed cycle, Euler characteristic of the domain
-Coordinates are cells: x along columns, y along rows; corner (i, j) is at (x, y) = (j + 0.5, i + 0.5).
-Grain ids must be >= 0. For a non-periodic axis pass wall_id: the image is padded by one cell of that id, all
+Coordinates are voxels: x along columns, y along rows; corner (i, j) is at (x, y) = (j + 0.5, i + 0.5).
+Grain ids must be >= 0. For a non-periodic axis pass wall_id: the image is padded by one voxel of that id, all
 positions refer to the padded image, and the wall appears as a neighbour of the grains touching it, not as a grain.
-Two-sided grains (lenses, two junctions joined by two edges) and enclosed grains (one neighbour, no junctions) are
+Two-sided grains (two junctions joined by two edges) and enclosed grains (one neighbour, no junctions) are
 legal states of a shrinking grain and are reported, not rejected.
 """
 from collections import defaultdict, Counter
@@ -21,7 +21,7 @@ from .voxel_cleanup import remove_islands, split_bad_corners
 from .boundary_tracing import find_junctions
 
 FIT_LEN = 8             # corners of a path fitted at each of its ends
-MAX_SHIFT = 2.0         # cells a junction may move from its corner
+MAX_SHIFT = 2.0         # voxels a junction may move from its corner
 MAX_CONDITION = 1e6     # condition number above which the fitted lines of a junction count as parallel
 
 
@@ -31,14 +31,14 @@ class Junction:
     jid: int
     triple: tuple                # the grain ids meeting here (sorted): three; four at a corner of four ids without cleanup
     pos: np.ndarray              # (x, y), refined by the line fit
-    pos_raw: np.ndarray          # (x, y) of the corner
+    pos_corner: np.ndarray       # (x, y) of the corner
     corner: tuple                # the grid corner (i, j)
     edges: list                  # ids of its edges, ascending; an edge from the junction to itself twice
 
 
 @dataclass
 class Edge:
-    """One grain boundary between two junctions. Two junctions may share several edges (a lens grain).
+    """One grain boundary between two junctions. Two junctions may share several edges (a two-sided grain).
     vector and length go to the periodic image of j2 that the path reaches, the nearest one or not."""
     eid: int
     j1: int
@@ -46,27 +46,27 @@ class Edge:
     pair: tuple                  # the two grains this boundary separates (sorted)
     path: np.ndarray             # corner points (x, y) along the boundary, j1 -> j2, unwrapped relative to j1
     vector: tuple                # (x, y) from the position of j1 to that of j2
-    length_path: float           # along the pixel boundary (cells)
-    length: float                # of the chord between the raw positions of j1 and j2 (cells); not |vector|
+    length_path: float           # along the voxel boundary (voxels)
+    length: float                # of the chord between the corner positions of j1 and j2 (voxels); not |vector|
 
 
 @dataclass
 class Grain:
-    """One grain of the layer as a polygon: junctions and edges in cyclic order, pixel area and centroid."""
+    """One grain of the layer as a polygon: junctions and edges in cyclic order, area and centroid."""
     gid: int
-    area: int                    # cells
+    area: int                    # voxels
     centroid: np.ndarray         # (x, y), mean of its junction positions, unwrapped along the edges of the polygon;
-                                 # of its cells for a grain without junctions
+                                 # of its voxels for a grain without junctions
     neighbours: set              # grain ids sharing an edge (the wall id included when walled)
     junctions: list              # cyclic order around the polygon
     edges: list                  # cyclic order around the polygon
-    two_sided: bool              # exactly two neighbours: a lens grain
+    two_sided: bool              # exactly two neighbours
 
 
 @dataclass
 class Graph2D:
     """The 2D graph: the network of one layer, as returned by build_graph2d."""
-    shape: tuple                 # (H, W) of `cleaned`, padded by one cell on each walled axis
+    shape: tuple                 # (H, W) of `cleaned`, padded by one voxel on each walled axis
     periodic: tuple              # (x, y)
     junctions: dict              # jid -> Junction
     edges: dict                  # eid -> Edge
@@ -94,7 +94,7 @@ def fit_lines(points):
     spread = points - centre[:, None]
     spread = spread - (sum_in_order(spread) / n)[:, None]          # as np.cov does: the mean taken off a second time
     covariance = np.matmul(spread.transpose(0, 2, 1), spread) * np.true_divide(1, n - 1)     # and 1 / (n - 1) as a factor
-    return centre, np.linalg.eigh(covariance)[1][:, :, 0]         # direction of least spread: the line's normal
+    return centre, np.linalg.eigh(covariance)[1][:, :, 0]          # direction of least spread: the line's normal
 
 
 def junction_edges(edge_table, n_junctions):
@@ -108,7 +108,7 @@ def junction_edges(edge_table, n_junctions):
 def incident_lines(junction_table, edge_table, shape, periodic, fit_len):
     """A line fitted to the first fit_len corners of every path at each junction: (jid, centre, normal), one row per
     path end with 3 or more corners to fit, junction by junction; centre and normal as from fit_lines."""
-    n_junctions = len(junction_table.pos_raw)
+    n_junctions = len(junction_table.pos_corner)
     eid, offsets = junction_edges(edge_table, n_junctions)
     jid = np.repeat(np.arange(n_junctions), np.diff(offsets))
     n_points = np.minimum(np.diff(edge_table.offsets)[eid], fit_len)
@@ -124,7 +124,7 @@ def incident_lines(junction_table, edge_table, shape, periodic, fit_len):
                                             edge_table.offsets[eid[rows] + 1, None] - 1 - step)]
         # A path is unwrapped from its start: read from its end, it is moved to the image next to this junction.
         back = ~from_start[rows]
-        corner = junction_table.pos_raw[jid[rows[back]]]
+        corner = junction_table.pos_corner[jid[rows[back]]]
         start = points[back, 0]
         start = corner + offset(start, corner, shape, periodic)
         points[back] = points[back] - points[back, :1] + start[:, None]
@@ -150,16 +150,16 @@ def refine_junctions(junction_table, edge_table, shape, periodic, fit_len=FIT_LE
     """Move each junction from its grid corner to where its boundaries meet. Returns the positions (J, 2).
 
     Close to a junction each boundary is nearly straight, so a line fitted to the first fit_len corners of each
-    incident path (enough to average out the pixel staircase, few enough that curvature does not bias it) locates
-    that boundary to a fraction of a cell. The junction becomes the least-squares intersection of the fitted lines.
-    The raw position is kept when fewer than two paths have 3 or more points to fit, when the lines are nearly
-    parallel (condition number above max_condition), or when the intersection lies more than max_shift cells from
+    incident path (enough to average out the voxel staircase, few enough that curvature does not bias it) locates
+    that boundary to a fraction of a voxel. The junction becomes the least-squares intersection of the fitted lines.
+    The corner position is kept when fewer than two paths have 3 or more points to fit, when the lines are nearly
+    parallel (condition number above max_condition), or when the intersection lies more than max_shift voxels from
     the corner, which only happens when a fit went wrong.
     """
-    pos = junction_table.pos_raw.copy()
+    pos = junction_table.pos_corner.copy()
     jid, centre, normal = incident_lines(junction_table, edge_table, shape, periodic, fit_len)
     meet, intersection = intersect_lines(jid, centre, normal, len(pos), max_condition)
-    near = np.hypot(*(intersection - junction_table.pos_raw[meet]).T) <= max_shift
+    near = np.hypot(*(intersection - junction_table.pos_corner[meet]).T) <= max_shift
     for axis, L in enumerate(shape[::-1]):
         pos[meet[near], axis] = intersection[near, axis] % L if periodic[axis] else intersection[near, axis]
     return pos
@@ -172,7 +172,7 @@ def junction_objects(junction_table, pos, edge_table, shape):
     corners = zip(i.tolist(), j.tolist())
     eids, edge_start = (a.tolist() for a in junction_edges(edge_table, len(triple)))
     edges = [eids[a:b] for a, b in zip(edge_start, edge_start[1:])]
-    fields = zip(triple, pos, junction_table.pos_raw, corners, edges)         # the fields of Junction after jid, in their order
+    fields = zip(triple, pos, junction_table.pos_corner, corners, edges)     # the fields of Junction after jid, in order
     return {jid: Junction(jid, *row) for jid, row in enumerate(fields)}
 
 
@@ -262,7 +262,7 @@ def polygon_centroids(points, steps, count, shape, periodic):
 
 
 def image_neighbours(S, gid, periodic):
-    """Ids sharing a cell side with grain gid, read from the image. Used for a grain that has no junctions, whose
+    """Ids sharing a voxel side with grain gid, read from the image. Used for a grain that has no junctions, whose
     boundary is a closed loop inside a single neighbour and therefore carries no edge."""
     mask = S == gid
     ids = set()
@@ -276,11 +276,11 @@ def image_neighbours(S, gid, periodic):
 def build_grains(S, junctions, edges, periodic, wall_id=None):
     """One Grain per id in the cleaned image, the wall excluded.
 
-    Neighbours and incident edges come from the edge pairs; the area is the cell count; the centroid is the mean
+    Neighbours and incident edges come from the edge pairs; the area is the voxel count; the centroid is the mean
     of the polygon's junction positions, unwrapped along its edges (polygon_centroids): for a grain narrower than
     half the box, the legacy GrainGNN centroid.
     A grain without junctions (enclosed by one neighbour) gets its neighbour from the image and its centroid from
-    its cells. Returns (grains: gid -> Grain, number of grains whose polygon walk did not close).
+    its voxels. Returns (grains: gid -> Grain, number of grains whose polygon walk did not close).
     """
     neighbours = defaultdict(set)
     edges_of_grain = defaultdict(list)
@@ -308,7 +308,7 @@ def build_grains(S, junctions, edges, periodic, wall_id=None):
     for gid in area:
         cycle = cycles[gid]
         if gid not in centroid:                                # enclosed grain, or one grain filling the layer:
-            yy, xx = np.where(S == gid)                        # the mean of its cells, not unwrapped across a periodic seam
+            yy, xx = np.where(S == gid)                        # the mean of its voxels, not unwrapped across a periodic seam
             centroid[gid] = np.array([xx.mean(), yy.mean()])
         two_sided = len(neighbours[gid]) == 2
         grains[gid] = Grain(gid, area[gid], centroid[gid], neighbours[gid], cycle.junctions, cycle.edges, two_sided)
@@ -339,7 +339,7 @@ def validate(junctions, edges, grains, n_open_cycles, periodic, wall_id=None):
     triple_counts = Counter(junction.triple for junction in junctions.values())
     report = dict(junctions=V, edges=E, grains=len(grains), euler=euler, degree_hist=dict(degree_hist),
                   bad_cycles=n_open_cycles,
-                  lenses=sum(grain.two_sided for grain in grains.values()), enclosed=enclosed,
+                  two_sided=sum(grain.two_sided for grain in grains.values()), enclosed=enclosed,
                   duplicate_triples=sum(count > 1 for count in triple_counts.values()))
     valid = euler_ok and n_open_cycles == 0 and set(degree_hist) <= {3}
     return valid, report
@@ -350,7 +350,7 @@ def build_graph2d(S, periodic=(True, True), wall_id=None, cleanup=True, fit_len=
 
     S          2D integer grain ids, S[i, j] with i = y and j = x
     periodic   (x, y) periodicity flags
-    wall_id    id used to pad each non-periodic axis by one cell (needed when an axis is not periodic)
+    wall_id    id used to pad each non-periodic axis by one voxel (needed when an axis is not periodic)
     cleanup    run remove_islands and split_bad_corners first (False only for diagnostics)
     fit_len    corners per boundary used by the line fit of refine_junctions
     refine     replace the corner-based junction positions by the line-fit intersections
@@ -364,11 +364,13 @@ def build_graph2d(S, periodic=(True, True), wall_id=None, cleanup=True, fit_len=
         S = np.pad(S, [pad_rows, pad_cols], constant_values=wall_id)
     report = {}
     if cleanup:
-        S, n_island_cells = remove_islands(S, periodic, wall_id)
-        S, n_corner_cells = split_bad_corners(S, periodic)
-        report.update(island_cells=n_island_cells, corner_cells=n_corner_cells)
+        S, n_island_voxels = remove_islands(S, periodic, wall_id)
+        S, n_corner_voxels = split_bad_corners(S, periodic)
+        report.update(island_voxels=n_island_voxels, corner_voxels=n_corner_voxels)
     junction_table, edge_table = find_junctions(S, periodic)
-    pos = refine_junctions(junction_table, edge_table, S.shape, periodic, fit_len) if refine else junction_table.pos_raw.copy()
+    pos = junction_table.pos_corner.copy()
+    if refine:
+        pos = refine_junctions(junction_table, edge_table, S.shape, periodic, fit_len)
     junctions = junction_objects(junction_table, pos, edge_table, S.shape)
     edges = edge_objects(edge_table, pos, S.shape, periodic)
     grains, n_open = build_grains(S, junctions, edges, periodic, wall_id)

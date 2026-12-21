@@ -18,7 +18,7 @@ from extract.fidelity import draw_layer, graph_fidelity, summary, KEYS
 
 def static(S, **kwargs):
     """The 3D graph of two copies of the layer S."""
-    return build_graph3d(VoxelGrid(ids=np.stack([S, S]), cell=1.0, dz=1.0), **kwargs)
+    return build_graph3d(VoxelGrid(ids=np.stack([S, S]), voxel_size=1.0, dz=1.0), **kwargs)
 
 
 def polygons(graph3d, k):
@@ -53,7 +53,7 @@ def polygons(graph3d, k):
 
 
 def reference(graph3d, k, eps=1e-5):
-    """(grain id per cell, -1 where none or several polygons hold its centre; the cells whose centre is farther
+    """(grain id per voxel, -1 where none or several polygons hold its centre; the voxels whose centre is farther
     than eps from every edge), with matplotlib's point-in-polygon test on every image of every polygon."""
     Path = pytest.importorskip('matplotlib.path').Path
     H, W = graph3d.shape
@@ -76,19 +76,19 @@ def reference(graph3d, k, eps=1e-5):
 
 def test_voronoi_layers_match_point_in_polygon():
     ids = moving_seeds_grid(speed=0.5, layers=6)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     for k in (0, 3, 5):
         drawn = draw_layer(graph3d, k)
         want, sure = reference(graph3d, k)
         assert drawn.shape == ids[k].shape and drawn.dtype == np.int32
         assert sure.mean() > 0.999 and (drawn[sure] == want[sure]).all()
-        assert (drawn >= 0).all(), 'straight Voronoi edges: every cell is covered once'
+        assert (drawn >= 0).all(), 'straight Voronoi edges: every voxel is covered once'
         assert (drawn != ids[k]).mean() < 0.02
 
 
 def test_edges_longer_than_half_the_box():
     ids = few_grains_grid()
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
     for k in range(graph3d.n_layers):
         assert (np.abs(graph3d.edge_vector[graph3d.edges_of(k)]).max(1) > ids.shape[1] / 2).any()
         drawn = draw_layer(graph3d, k)
@@ -97,16 +97,16 @@ def test_edges_longer_than_half_the_box():
         assert (drawn != ids[k]).mean() < 0.02
 
 
-def test_corner_positions_cover_every_cell_once():
+def test_corner_positions_cover_every_voxel_once():
     ids = moving_seeds_grid(speed=0.5, layers=6)
-    graph3d = build_graph3d(VoxelGrid(ids=ids, cell=1.0, dz=1.0))
-    graph3d.pos = graph3d.pos_raw                                          # on the half-cell lattice: corners on rows of centres
+    graph3d = build_graph3d(VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0))
+    graph3d.pos = graph3d.pos_corner                                          # on the half-voxel lattice: corners on rows of centres
     for k in range(graph3d.n_layers):
         assert (draw_layer(graph3d, k) >= 0).all()
 
 
 def brick_rows(starts, width, height):
-    """A periodic layer of rows of bricks, each `height` cells high; starts[r] are the first columns of the bricks of
+    """A periodic layer of rows of bricks, each `height` voxels high; starts[r] are the first columns of the bricks of
     row r, the last brick running on around the seam. Ids from 1."""
     rows, n = [], 0
     for first in starts:
@@ -117,16 +117,16 @@ def brick_rows(starts, width, height):
 
 
 def test_lattice_positions_are_drawn_exactly():
-    # bricks 2 and 3 of the second and third row share a boundary of 25 cells in a box of 40; every corner is a T
+    # bricks 2 and 3 of the second and third row share a boundary of 25 voxels in a box of 40; every corner is a T
     S = brick_rows([[5, 15, 25, 35], [0, 30], [5, 35], [0, 10, 20, 30], [3, 13, 23, 33]], width=40, height=8)
     graph3d = static(S)
     assert graph3d.valid.all() and S.shape == (40, 40)
     assert graph3d.edge_len_path[graph3d.edges_of(0)].max() == 25
-    graph3d.pos = graph3d.pos_raw + 0.5                                    # corners on cell centres, edges along rows and columns
+    graph3d.pos = graph3d.pos_corner + 0.5                                    # corners on voxel centres, edges along rows and columns
     assert (draw_layer(graph3d, 0) == S).all()
     graph3d.pos = np.nextafter(graph3d.pos, np.inf)                        # off the lattice by less than its step
     assert (draw_layer(graph3d, 0) == S).all()
-    graph3d.pos = graph3d.pos_raw + 0.5
+    graph3d.pos = graph3d.pos_corner + 0.5
     graph3d.pos = graph3d.pos + [1, 0] * graph3d.pos[..., 1:]                 # sheared: the upright edges pass through centres
     i, j = np.mgrid[0:40, 0:40]
     assert (draw_layer(graph3d, 0) == S[i, (j - i) % 40]).all()
@@ -161,7 +161,7 @@ def test_grains_across_the_seams_and_wider_than_half_the_box():
 
 def test_walled_stack_is_drawn_inside_the_wall():
     S = seeded_voronoi(periodic=False)                               # ids 1..40; 0 is the wall
-    graph3d = build_graph3d(VoxelGrid(ids=np.stack([S, S]), cell=1.0, dz=1.0, periodic=(False, False)), wall_id=0)
+    graph3d = build_graph3d(VoxelGrid(ids=np.stack([S, S]), voxel_size=1.0, dz=1.0, periodic=(False, False)), wall_id=0)
     drawn = draw_layer(graph3d, 0)
     want, sure = reference(graph3d, 0)
     assert drawn.shape == (S.shape[0] + 2, S.shape[1] + 2) and (drawn[sure] == want[sure]).all()
@@ -171,7 +171,7 @@ def test_walled_stack_is_drawn_inside_the_wall():
     core = slice(31, -31)                                            # the straight wall edges cut the corners of the box
     assert (drawn[core, core] >= 0).all() and (drawn[core, core] != S[30:-30, 30:-30]).mean() < 0.02
     f = dict(zip(KEYS, graph_fidelity(np.stack([S, S]), np.stack([S, S]), graph3d)[0]))
-    assert f['lost'] == f['lost_view'] == (drawn[1:-1, 1:-1] != S).sum() and f['painted'] == 0
+    assert f['lost'] == f['lost_drawing'] == (drawn[1:-1, 1:-1] != S).sum() and f['painted'] == 0
     assert f['untiled'] == (drawn[1:-1, 1:-1] < 0).sum() and f['grains'] == 40 and f['lost_grains'] == 0
 
 
@@ -185,9 +185,9 @@ def test_lens_goes_to_its_two_neighbours():
     for x, y in longest.path[len(longest.path) // 4: 3 * len(longest.path) // 4]:      # a strip along the middle of the boundary
         for dy in (-1, 0):
             for dx in (-1, 0):
-                cell = (int(np.floor(y)) + dy) % H, (int(np.floor(x)) + dx) % W
-                if S[cell] in (a, b):
-                    S[cell] = lens
+                voxel = (int(np.floor(y)) + dy) % H, (int(np.floor(x)) + dx) % W
+                if S[voxel] in (a, b):
+                    S[voxel] = lens
     graph3d = static(S)
     assert graph3d.valid.all() and graph3d.n_sides[0, graph3d.gids.tolist().index(lens)] == 2
     drawn = draw_layer(graph3d, 0)
@@ -220,7 +220,7 @@ def test_broken_cycle_is_left_undrawn():
 
 def test_counts_after_grain_removal():
     ids, g = shrinking_grid(layers=8)
-    grid = VoxelGrid(ids=ids, cell=1.0, dz=1.0)
+    grid = VoxelGrid(ids=ids, voxel_size=1.0, dz=1.0)
     graph3d, kept, schedule, painted, _ = remove_unsupported_grains(grid)
     f = graph_fidelity(ids, kept.ids, graph3d)
     assert f.shape == (8, len(KEYS)) and f.dtype == np.int32
@@ -228,19 +228,19 @@ def test_counts_after_grain_removal():
     assert count['painted'].tolist() == painted.tolist() and painted.sum() > 0
     assert (count['lost'] >= count['painted']).all() and (count['untiled'] == 0).all()
     assert count['grains'].tolist() == [len(np.unique(layer)) for layer in ids]
-    has_cells = (ids == g).reshape(len(ids), -1).any(axis=1)
-    assert count['lost_grains'].tolist() == (has_cells & (np.arange(len(ids)) >= schedule[g])).astype(int).tolist()
+    has_voxels = (ids == g).reshape(len(ids), -1).any(axis=1)
+    assert count['lost_grains'].tolist() == (has_voxels & (np.arange(len(ids)) >= schedule[g])).astype(int).tolist()
     for k in range(len(ids)):
         drawn = draw_layer(graph3d, k)
-        assert count['lost'][k] == (drawn != ids[k]).sum() and count['lost_view'][k] == (drawn != kept.ids[k]).sum()
+        assert count['lost'][k] == (drawn != ids[k]).sum() and count['lost_drawing'][k] == (drawn != kept.ids[k]).sum()
 
     lines = summary(f, graph3d).split('\n')
     assert len(lines) == 2 and 'valid layers' not in lines[0]
-    assert f'{100 * count["lost"].sum() / ids.size:.2f}% of the cells' in lines[0]
+    assert f'{100 * count["lost"].sum() / ids.size:.2f}% of the voxels' in lines[0]
     assert f'{100 * painted.sum() / ids.size:.2f}% are painted out' in lines[1]
     graph3d.valid[-1] = False
     assert 'over the 7 valid layers' in summary(f, graph3d)
-    assert f'{100 * count["lost"][:-1].sum() / ids[:-1].size:.2f}% of the cells' in summary(f, graph3d)
+    assert f'{100 * count["lost"][:-1].sum() / ids[:-1].size:.2f}% of the voxels' in summary(f, graph3d)
 
 
 if __name__ == '__main__':

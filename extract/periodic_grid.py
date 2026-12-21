@@ -1,7 +1,7 @@
 """Helpers for 2D grain-id images on a grid that is periodic in x, y, both or neither.
 
 Conventions used throughout the package:
-  S[i, j]     the grain id of the cell in row i (y) and column j (x)
+  S[i, j]     the grain id of the voxel in row i (y) and column j (x)
   periodic    the pair (x, y); array axis 0 is y, array axis 1 is x
   -1          marks "outside the image" in arrays of neighbour values on a non-periodic axis
 """
@@ -9,13 +9,13 @@ import numpy as np
 from scipy import sparse
 from scipy.sparse.csgraph import connected_components as _csgraph_components
 
-SIDES = ((1, 0), (-1, 0), (0, 1), (0, -1))             # roll shifts (dy, dx) bringing the cell above, below, left, right
-DIAGONALS = ((1, 1), (1, -1), (-1, 1), (-1, -1))      # and the four diagonal neighbours
+SIDES = ((1, 0), (-1, 0), (0, 1), (0, -1))             # roll shifts (dy, dx) bringing the voxel above, below, left, right
+DIAGONALS = ((1, 1), (1, -1), (-1, 1), (-1, -1))       # and the four diagonal neighbours
 
 
 def roll(S, shift, axis, periodic):
-    """np.roll by one cell (shift +1 or -1) along one array axis; the row or column that wrapped around is -1 when
-    that axis is not periodic. roll(S, 1, 0, periodic) holds, at every cell, the id of the cell above it (or -1)."""
+    """np.roll by one voxel (shift +1 or -1) along one array axis; the row or column that wrapped around is -1 when
+    that axis is not periodic. roll(S, 1, 0, periodic) holds, at every voxel, the id of the voxel above it (or -1)."""
     R = np.roll(S, shift, axis)
     axis_is_periodic = periodic[1] if axis == 0 else periodic[0]
     if not axis_is_periodic:
@@ -25,8 +25,8 @@ def roll(S, shift, axis, periodic):
     return R
 
 
-def neighbour_cells(yy, xx, shifts, shape, periodic):
-    """For every cell (yy[n], xx[n]) and every (dy, dx) of `shifts`: its neighbour (y - dy, x - dx), the cell that
+def neighbour_voxels(yy, xx, shifts, shape, periodic):
+    """For every voxel (yy[n], xx[n]) and every (dy, dx) of `shifts`: its neighbour (y - dy, x - dx), the voxel that
     roll by (dy, dx) brings there. Returns (y, x, inside), each of shape (len(yy), len(shifts)); inside is False,
     and y, x are 0, where the neighbour lies outside a non-periodic image."""
     H, W = shape
@@ -71,7 +71,7 @@ def distance(p, q, shape, periodic):
 
 
 def whole_boxes(d, shape, periodic):
-    """d (..., 2), displacements (dx, dy) in cells, as whole numbers of boxes (W, H), rounded to the nearest; zero on
+    """d (..., 2), displacements (dx, dy) in voxels, as whole numbers of boxes (W, H), rounded to the nearest; zero on
     a non-periodic axis. shape is (H, W)."""
     return np.where(periodic, np.round(np.asarray(d, float) / shape[::-1]), 0.0)
 
@@ -108,25 +108,25 @@ def window(c, n, periodic_axis):
 def connected_runs(S, periodic):
     """The runs of equal id along the rows and the 4-connected pieces they form.
 
-    The cells of a row between two changes of id are a run. Two runs of the same id are linked when they overlap
+    The voxels of a row between two changes of id are a run. Two runs of the same id are linked when they overlap
     in consecutive rows, the last and the first row of a periodic image included, and the first and the last run
     of a row when x is periodic. The components of that graph are the pieces of the grains.
     Returns (run, first, piece, n): run[i, j] numbers the runs in raster order, first[r] is the flat index of the
-    first cell of run r, and piece[r] in 0..n-1 its piece, numbered in raster order of each piece's first cell.
+    first voxel of run r, and piece[r] in 0..n-1 its piece, numbered in raster order of each piece's first voxel.
     """
     H, W = S.shape
     starts = np.ones((H, W), bool)
     starts[:, 1:] = S[:, 1:] != S[:, :-1]
     run = (np.cumsum(starts) - 1).reshape(H, W)
     first = np.flatnonzero(starts)
-    id_of_cell, run_of_cell = S.ravel(), run.ravel()
+    id_of_voxel, run_of_voxel = S.ravel(), run.ravel()
     links = []
-    for step in (W, -W):               # the cell below, then above, the first cell of every run: two overlapping runs
+    for step in (W, -W):               # the voxel below, then above, the first voxel of every run: two overlapping runs
         neighbour = first + step       # share the column where one of them starts
         inside = np.ones(len(first), bool) if periodic[1] else (neighbour >= 0) & (neighbour < H * W)
         neighbour = neighbour[inside] % (H * W)
-        same = id_of_cell[neighbour] == id_of_cell[first[inside]]
-        links.append((np.flatnonzero(inside)[same], run_of_cell[neighbour[same]]))
+        same = id_of_voxel[neighbour] == id_of_voxel[first[inside]]
+        links.append((np.flatnonzero(inside)[same], run_of_voxel[neighbour[same]]))
     if periodic[0]:
         seam = S[:, 0] == S[:, -1]
         links.append((run[seam, 0], run[seam, -1]))
@@ -138,6 +138,6 @@ def connected_runs(S, periodic):
 
 def connected_components(S, periodic):
     """Label the 4-connected regions of equal id in one pass (connected_runs).
-    Returns (labels, n): labels[i, j] in 0..n-1, numbered in raster order of each piece's first cell."""
+    Returns (labels, n): labels[i, j] in 0..n-1, numbered in raster order of each piece's first voxel."""
     run, _, piece, n = connected_runs(S, periodic)
     return piece[run], n

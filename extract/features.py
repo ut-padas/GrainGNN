@@ -37,7 +37,7 @@ class Feature:
 
 PAPER = {f.name: f for f in (Feature('G', 'G', scale=-10.0, shift=1.0),          # 1 - G / 10, G in K/um
                              Feature('V', 'V', scale=2.0),                       # V / 2, V in m/s
-                             Feature('epsilon', 'epsilon', scale=0.004))}        # epsilon / 0.004, epsilon in cells/degree
+                             Feature('epsilon', 'epsilon', scale=0.004))}        # epsilon / 0.004, epsilon in voxels/degree
 
 
 def is_number(x):

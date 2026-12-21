@@ -16,7 +16,7 @@ REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 
 
 def samples_of(seed):
-    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5, seed=seed), cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5, seed=seed), voxel_size=1.0, dz=1.0))
     return build_samples(graph3d, 2.0, 1.0, span=3, seed=seed)
 
 
@@ -65,8 +65,8 @@ def test_combine_shuffles_stacks_with_a_fixed_seed():
     D = combine_samples(grids)
     seeds = [s.physical_params['seed'] for s in D]
     assert len(D) == sum(map(len, grids)) and sorted(set(seeds)) == [1, 2, 3]
-    assert seeds == [s.physical_params['seed'] for s in combine_samples(grids)]                 # deterministic
-    assert [s.physical_params['seed'] for s in combine_samples(grids, seed=None)] == sorted(seeds)   # given order kept
+    assert seeds == [s.physical_params['seed'] for s in combine_samples(grids)]                     # deterministic
+    assert [s.physical_params['seed'] for s in combine_samples(grids, seed=None)] == sorted(seeds)  # given order kept
 
 
 def test_extract_alone_names_the_commands():
@@ -93,10 +93,10 @@ def test_extract_writes_one_graph_per_run(tmp_path=None):
     cut = write_exaca_run(os.path.join(d, 'cut'), moving_seeds_grid(speed=0.5), seed=1)
     with open(os.path.join(cut, 'test.vtk'), 'r+') as f:
         f.truncate(os.path.getsize(os.path.join(cut, 'test.vtk')) // 2)
-    expect(SystemExit, extract, [cut, runs[0], os.path.join(d, 'cut_graphs'), '--orientations', csv])   # a VTK file cut short
-    assert os.listdir(os.path.join(d, 'cut_graphs')) == ['run7.npz']                                # the other run is saved
-    for args in (runs + [os.path.join(d, 'dataset_x.pkl'), '--orientations', csv],                  # a pickle as the output
-                 runs + [os.path.join(d, 'none')],                                                  # no orientations
+    expect(SystemExit, extract, [cut, runs[0], os.path.join(d, 'cut_graphs'), '--orientations', csv])  # a VTK file cut short
+    assert os.listdir(os.path.join(d, 'cut_graphs')) == ['run7.npz']                                   # the other run is saved
+    for args in (runs + [os.path.join(d, 'dataset_x.pkl'), '--orientations', csv],                     # a pickle as the output
+                 runs + [os.path.join(d, 'none')],                                                     # no orientations
                  [runs[0], write_exaca_run(os.path.join(d, 'other', 'run7'), moving_seeds_grid(speed=0.5), seed=1),
                   os.path.join(d, 'none'), '--orientations', csv],                                  # two runs named run7
                  [os.path.join(d, 'none'), '--orientations', csv]):                                 # no source
@@ -198,7 +198,7 @@ def test_dataset_errors_say_what_is_wrong(tmp_path=None):
     d = str(tmp_path or tempfile.mkdtemp())
     out = os.path.join(d, 'dataset_x.pkl')
     walled = os.path.join(d, 'walled.npz')
-    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5) + 1, cell=1.0, dz=1.0, periodic=(False, True)), wall_id=0)
+    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5) + 1, voxel_size=1.0, dz=1.0, periodic=(False, True)), wall_id=0)
     graph3d.params = dict(G=2.0, V=1.0)
     graph3d.save(walled)
     assert 'walled: samples need a box periodic in x and y' in stderr_of(dataset, [walled, out, '--span', '3'])
@@ -271,7 +271,7 @@ def test_extract_vtk_files(tmp_path=None):
     out = os.path.join(d, 'none')
     for args in ([out, '--directory', table, '--orientations', csv],                          # the table alone: no run directories
                  [vtk1, out, '--directory', table, '--orientations', csv],                    # a VTK file as a source
-                 ['--dataset', vtk1, out, '--orientations', csv],                            # no table
+                 ['--dataset', vtk1, out, '--orientations', csv],                             # no table
                  ['--dataset', os.path.join(d, 'src', 'Data1', 'test.vtk'), out, '--directory', table,
                   '--orientations', csv],                                                    # no row 'test'
                  ['--dataset', os.path.join(d, 'Data7.vtk'), out, '--directory', table, '--orientations', csv]):  # no file

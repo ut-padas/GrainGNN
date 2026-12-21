@@ -1,7 +1,7 @@
 """ExaCA voxel grid -> GrainGNN rollout test data, the two files test.py reads from --truth_dir:
     seed<S>_G<G>_R<R>_span<N>.pkl   [hg0], the initial GrainHeterograph
     traj<S>.pkl                     graph_trajectory holding the ExaCA truth (areas, eliminations, cross-sections)
-The grid is linked with extract (build_graph3d, then remove_unsupported_grains), then resampled onto the legacy frame of reference:
+The 3D graph comes from extract (build_graph3d, remove_unsupported_grains) and is put on the legacy frame of reference:
 0.08 um / 501 px images (nearest neighbour) and 0.4 um frames from z = 2 um, so test.py, GNN_update and the QoIs run
 unchanged. R, in the file name and in graph_trajectory, is V under its legacy name.
 usage: python exaca_rollout_data.py <run dir | input json> --orientations csv --save_dir graphs/exaca/
@@ -107,7 +107,7 @@ def build_from_grid(grid, G, R, seed, verbose=False):
     traj.grain_events = events
     traj.period = np.array([size, size]) * MESH / LXD
     traj.raise_err = False
-    traj.source = dict(vtk=grid.source, cell=grid.cell, dz=grid.dz, layers=layers.tolist(),
+    traj.source = dict(vtk=grid.source, cell=grid.voxel_size, dz=grid.dz, layers=layers.tolist(),
                        schedule_painted=int(removal.painted.sum()))
     traj.update(init=False)                                          # regions, centres, vertex_neighbor from the given edges
     traj.plot_polygons()                                             # polygon image and error_layer against the ExaCA slice
@@ -170,7 +170,8 @@ def main():
     os.makedirs(args.save_dir, exist_ok=True)
     traj, hg0, info = build(run['vtk'], args.orientations, G, V, seed, args.theta_x, args.verbose)
     hg0.span = args.span or grid_span(G, V)
-    hg0.form_gradient(prev=None, nxt=None, event_list=None, elim_list=None)     # the span column, from hg0.span; zero history columns
+    # the span column, from hg0.span; zero history columns
+    hg0.form_gradient(prev=None, nxt=None, event_list=None, elim_list=None)
     hg0.append_history([])                                                      # drops the connect weights of absent edges
     set_joint_params(hg0, params, features)
     name = f'seed{seed}_G{round(G, 3)}_R{round(V, 3)}_span{hg0.span}.pkl'

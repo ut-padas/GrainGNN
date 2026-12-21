@@ -1,4 +1,4 @@
-"""Tests for extract.graph2d: synthetic images with a lens, a one-cell lens, a diagonal self-contact, a wrap
+"""Tests for extract.graph2d: synthetic images with a lens, a one-voxel lens, a diagonal self-contact, a wrap
 shift, a walled domain, and few grains in a periodic box. Run with pytest or `python tests/test_graph2d.py`."""
 import sys, os, functools, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
@@ -74,7 +74,7 @@ def test_lens_grain_is_allowed():
     S = voronoi_image()
     # carve a lens: a thin strip of a new grain along part of the boundary between two neighbouring grains
     G0 = build_graph2d(S); E = max(G0.edges.values(), key=lambda e: e.length)       # longest boundary
-    a, b = E.pair; P = E.path[len(E.path) // 4: 3 * len(E.path) // 4]                   # middle half of that boundary
+    a, b = E.pair; P = E.path[len(E.path) // 4: 3 * len(E.path) // 4]               # middle half of that boundary
     S2 = G0.cleaned.copy(); lens_id = S2.max() + 1; H, W = S2.shape
     for x, y in P:
         for dy in (-1, 0):
@@ -90,11 +90,11 @@ def test_lens_grain_is_allowed():
     assert G.report['duplicate_triples'] >= 1
 
 
-def test_one_cell_lens_has_its_junctions_on_neighbouring_corners():
+def test_one_voxel_lens_has_its_junctions_on_neighbouring_corners():
     S = np.empty((40, 40), int)                                                     # four bricks on a torus
     S[:20, :20], S[:20, 20:] = 1, 2
     S[20:] = np.roll(np.where(np.arange(40) < 20, 3, 4), 10)[None]
-    S[10, 20] = 5                                                                   # one cell of 2 beside 1
+    S[10, 20] = 5                                                                   # one voxel of 2 beside 1
     G = build_graph2d(S)
     assert G.valid, G.report
     lens = G.grains[5]
@@ -150,7 +150,7 @@ def test_walled_domain_is_a_disk():
 
 
 def noisy_image(n=30, seed=0, ids=4):
-    """Random ids cell by cell: without cleanup, corners of degree 4 and corners of four ids."""
+    """Random ids voxel by voxel: without cleanup, corners of degree 4 and corners of four ids."""
     return np.random.default_rng(seed).integers(1, ids + 1, (n, n))
 
 
@@ -183,16 +183,16 @@ def refined_one_by_one(G, fit_len=8, max_shift=2.0, max_condition=1e6):
             E = G.edges[eid]; path = E.path
             if E.j1 != J.jid:
                 path = path[::-1]
-                start = J.pos_raw + [wrap_delta(path[0, 0] - J.pos_raw[0], W, G.periodic[0]), wrap_delta(path[0, 1] - J.pos_raw[1], H, G.periodic[1])]
+                start = J.pos_corner + [wrap_delta(path[0, 0] - J.pos_corner[0], W, G.periodic[0]), wrap_delta(path[0, 1] - J.pos_corner[1], H, G.periodic[1])]
                 path = path - path[0] + start
             pts = path[:fit_len]
             if len(pts) < 3: continue
             c = pts.mean(0); nrm = np.linalg.eigh(np.cov((pts - c).T))[1][:, 0]
             A += np.outer(nrm, nrm); b += np.outer(nrm, nrm) @ c; n += 1
-        out[J.jid] = J.pos_raw
+        out[J.jid] = J.pos_corner
         if n >= 2 and np.linalg.cond(A) < max_condition:
             p = np.linalg.solve(A, b)
-            if np.hypot(*(p - J.pos_raw)) <= max_shift:
+            if np.hypot(*(p - J.pos_corner)) <= max_shift:
                 out[J.jid] = np.array([p[0] % W if G.periodic[0] else p[0], p[1] % H if G.periodic[1] else p[1]])
     return out
 
@@ -203,9 +203,9 @@ def test_refined_positions_are_those_of_each_junction_alone():
         G = build_graph2d(S, **kwargs); exaca_graph = build_graph2d(S, refine=False, **kwargs)
         want = refined_one_by_one(exaca_graph)
         assert list(G.junctions) == list(want)
-        moved = sum(not np.array_equal(J.pos, J.pos_raw) for J in G.junctions.values())
+        moved = sum(not np.array_equal(J.pos, J.pos_corner) for J in G.junctions.values())
         assert moved > len(G.junctions) // 2 or not G.valid
-        assert all(np.array_equal(J.pos, J.pos_raw) for J in exaca_graph.junctions.values())
+        assert all(np.array_equal(J.pos, J.pos_corner) for J in exaca_graph.junctions.values())
         d = max(np.abs(G.junctions[j].pos - want[j]).max() for j in want)
         assert d < 1e-9, d
 

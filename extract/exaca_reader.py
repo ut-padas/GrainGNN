@@ -25,7 +25,7 @@ _VTK_TYPES = {'char': 'i1', 'signed_char': 'i1', 'unsigned_char': 'u1', 'short':
               'vtktypeint64': 'i8', 'vtktypeuint64': 'u8', 'float': 'f4', 'double': 'f8'}
 _WORD = re.compile(rb'\s*(\S{1,256})')          # the bound keeps a word read from binary data short
 _METADATA = re.compile(rb'\s*METADATA(?=\s).*?(\n[ \t\r]*\n|\Z)', re.DOTALL | re.IGNORECASE)   # up to a blank line
-_CHUNK = 1 << 20                                 # bytes searched at a time for the end of ASCII values
+_CHUNK = 1 << 20                                # bytes searched at a time for the end of ASCII values
 
 
 class _LegacyVTK:
@@ -152,8 +152,8 @@ class _LegacyVTK:
 
 
 def read_vtk(path, array='GrainID'):
-    """Legacy VTK STRUCTURED_POINTS written by ExaCA (ASCII or BINARY). Returns a VoxelGrid with ids[z, y, x] in cells
-    of `cell` um, from the point array `array` or, without one, the cell array of that name (one cell less along
+    """Legacy VTK STRUCTURED_POINTS written by ExaCA (ASCII or BINARY). Returns a VoxelGrid with ids[z, y, x] in voxels
+    of `voxel_size` um, from the point array `array` or, without one, the cell array of that name (one cell less along
     each axis). Spacing is converted from metres when the file uses them."""
     vtk = _LegacyVTK(path)
     found, names = None, []
@@ -175,7 +175,7 @@ def read_vtk(path, array='GrainID'):
         raise IOError(f'{path}: array {array!r} has {values.size} values, the grid {shape}')
     sx, _, sz = vtk.spacing
     to_um = 1e6 if sx < 1e-3 else 1.0                                      # ExaCA writes metres; a larger spacing is in um
-    return VoxelGrid(ids=values.reshape(shape).astype(np.int32, copy=False), cell=float(sx * to_um), dz=float(sz * to_um),
+    return VoxelGrid(ids=values.reshape(shape).astype(np.int32, copy=False), voxel_size=float(sx * to_um), dz=float(sz * to_um),
                  source=str(path))
 
 
@@ -186,7 +186,7 @@ def exaca_theta(ids, orientation_csv, theta_x='tilted'):
     table = np.loadtxt(orientation_csv, delimiter=',', skiprows=1).reshape(-1, 3, 3)    # first line: the number of rows
     theta = {}
     for g in np.unique(ids):
-        if g == 0:                                              # a cell without a grain
+        if g == 0:                                              # a voxel without a grain
             continue
         axes = table[(abs(int(g)) - 1) % len(table)]            # ExaCA: grain g has orientation (|g| - 1) mod the rows
         tilted = axes[np.argmax(np.abs(axes[:, 2]))]            # the <100> axis nearest to z, pointing up

@@ -35,7 +35,7 @@ def _samples(seed=11):
     from extract.graph3d import build_graph3d
     from test_graph3d import moving_seeds_grid
 
-    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5, seed=seed), cell=1.0, dz=1.0))
+    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5, seed=seed), voxel_size=1.0, dz=1.0))
     return build_samples(traj, 2.0, 1.0, span=3, seed=seed)
 
 
