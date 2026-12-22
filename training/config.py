@@ -23,6 +23,8 @@ DEFAULTS = {
               'log_every': 50,             # steps
               'seed': 35,
               'device': 'auto',            # cuda, cpu, or auto: cuda when there is one
+              'compile': False,            # torch.compile: faster steps after a start of about a minute
+              'tf32': False,               # matrix products of the GPU in TF32: faster for large batches, less exact
               'resume': True},             # from the newest checkpoint in out; false: out must be a new directory
 }
 FREE = ('model', 'loss')                   # sections whose keys depend on the model
@@ -78,8 +80,9 @@ def load(path=None, sets=()):
     cfg = merge(DEFAULTS, given)
     for assignment in sets:
         override(cfg, assignment)
-    if not isinstance(cfg['train']['resume'], bool):
-        raise ValueError(f'train.resume is true or false, not {cfg["train"]["resume"]!r}')
+    for key in ('compile', 'tf32', 'resume'):
+        if not isinstance(cfg['train'][key], bool):
+            raise ValueError(f'train.{key} is true or false, not {cfg["train"][key]!r}')
     return cfg
 
 

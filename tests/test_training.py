@@ -23,6 +23,7 @@ from training import config  # noqa: E402
 from training.__main__ import main as training  # noqa: E402
 from training.batches import collate, epoch_batches  # noqa: E402
 from training.evaluate import classification_scores, evaluate  # noqa: E402
+from training.fused import from_fused, to_fused  # noqa: E402
 from training.graingnn import hyperparameters  # noqa: E402
 from training.losses import Loss  # noqa: E402
 from training.registry import build_model  # noqa: E402
@@ -118,7 +119,7 @@ def test_steps_are_those_of_train_py(tmp_path, name, original_model, terms):
     order = [[1, 4, 7], [0, 2, 8], [3, 5, 6]]
     batches = [pyg_batch([original(data, manifest, runs, i) for i in idx]) for idx in order]
     torch.manual_seed(0)
-    new = build_model({'name': name, 'layer_size': 16}, manifest['schema'], 'cpu', collate(data, order[0]))
+    new = build_model({'name': name, 'layer_size': 16, 'fused': False}, manifest['schema'], 'cpu', collate(data, order[0]))
     old = original_model(hyperparameters(manifest['schema'], 'cpu', 16))
     old_loss(old, batches[0], 1.0)                         # creates the lazy layers
     old.load_state_dict(new.export())
@@ -137,8 +138,34 @@ def test_steps_are_those_of_train_py(tmp_path, name, original_model, terms):
             assert torch.allclose(a, b, rtol=1e-4, atol=1e-6), weight
 
 
+@pytest.mark.parametrize('name', ['graingnn_regressor', 'graingnn_classifier'])
+def test_fused_model_is_the_original(tmp_path, name):
+    """The same predictions and gradients; the state dicts convert both ways."""
+    _, manifest, data = fake_dataset(str(tmp_path / 'dataset'))
+    batch = collate(data, [1, 4, 7, 2])
+    torch.manual_seed(0)
+    plain, fused = (build_model({'name': name, 'layer_size': 16, 'fused': fuse}, manifest['schema'], 'cpu', batch)
+                    for fuse in (False, True))
+    state = plain.export()
+    back = from_fused(to_fused(state))
+    assert back.keys() == state.keys() and all(torch.equal(back[weight], state[weight]) for weight in state)
+    fused.net.load_state_dict(to_fused(state))
+    assert fused.export().keys() == state.keys()
+    predictions = [plain(batch), fused(batch)]
+    for target in predictions[0]:
+        assert torch.allclose(predictions[0][target], predictions[1][target], rtol=1e-5, atol=1e-6), target
+    loss_fn = Loss(plain.default_loss)
+    for prediction in predictions:
+        loss_fn(prediction, batch)[0].backward()
+    grads = [{weight: p.grad for weight, p in model.net.named_parameters() if p.grad is not None} for model in (plain, fused)]
+    grads[1] = from_fused(grads[1])
+    assert grads[0].keys() == grads[1].keys()
+    for weight, grad in grads[0].items():
+        assert torch.allclose(grad, grads[1][weight], rtol=1e-4, atol=1e-6), weight
+
+
 def test_classifier_starts_from_a_regressor(tmp_path):
-    """From a checkpoint and from model.pt, the same predictions."""
+    """From a checkpoint and from model.pt; fused or not, the same predictions."""
     root, out = str(tmp_path / 'dataset'), str(tmp_path / 'regressor')
     _, manifest, data = fake_dataset(root)
     train(settings(root, out, 'train.duration=2'))
@@ -146,13 +173,16 @@ def test_classifier_starts_from_a_regressor(tmp_path):
     GrainNN_regressor(hyperparameters(manifest['schema'], 'cpu', 16), False, False).load_state_dict(trained)
     outputs = []
     for weights in ('model.pt', 'ckpt/00000002.pt'):
-        regressor = {'weights': os.path.join(out, weights), 'layer_size': 16}
-        torch.manual_seed(0)
-        model = build_model({'name': 'graingnn_classifier', 'regressor': regressor}, manifest['schema'], 'cpu', batch)
-        state = model.export()
-        assert all(torch.equal(state[weight], a) for weight, a in trained.items() if weight.startswith('gclstm'))
-        outputs.append(model(batch)['edge_event'])
-    assert torch.equal(*outputs)
+        for fused in (False, True):
+            regressor = {'weights': os.path.join(out, weights), 'layer_size': 16}
+            torch.manual_seed(0)
+            model = build_model({'name': 'graingnn_classifier', 'regressor': regressor, 'fused': fused}, manifest['schema'], 'cpu', batch)
+            state = model.export()
+            assert all(torch.equal(state[weight], a) for weight, a in trained.items() if weight.startswith('gclstm'))
+            state.update({weight: torch.full_like(a, 0.1) for weight, a in state.items() if weight.startswith('lin')})
+            model.net.load_state_dict(to_fused(state) if fused else state)
+            outputs.append(model(batch)['edge_event'])
+    assert all(torch.allclose(outputs[0], other, rtol=1e-5, atol=1e-6) for other in outputs[1:])
 
 
 def test_classification_scores():

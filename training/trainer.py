@@ -99,12 +99,15 @@ class Trainer:
         self.cfg, self.out, self.step = cfg, cfg['out'], 0
         self.process = process = Process(cfg['train']['device'])
         torch.manual_seed(cfg['train']['seed'])
+        torch.set_float32_matmul_precision('high' if cfg['train']['tf32'] else 'highest')
         self.load_data()
         self.total_steps = duration_in_steps(cfg['train']['duration'], self.steps_per_epoch)
         self.lr_factor = lr_factor(cfg['schedule'], self.total_steps, self.steps_per_epoch)
 
         first = np.arange(min(self.batch_size, len(self.train_set)))
         self.model = build_model(cfg['model'], self.schema, str(process.device), example=collate(self.train_set, first))
+        if cfg['train']['compile']:
+            self.model.compile(dynamic=True)                 # in place; dynamic: every batch has its own size
         self.loss_fn = Loss(cfg['loss'] or self.model.default_loss)
         self.ddp_model = self.model                        # with several processes, wrapped to average their gradients
         if process.world_size > 1:
