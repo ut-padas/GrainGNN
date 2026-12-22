@@ -23,7 +23,7 @@ DEFAULTS = {
               'log_every': 50,             # steps
               'seed': 35,
               'device': 'auto',            # cuda, cpu, or auto: cuda when there is one
-              'compile': False,            # torch.compile: faster steps after a start of about a minute
+              'compile': False,            # torch.compile: faster steps, slower start; needs CC=gcc CXX=g++
               'tf32': False,               # matrix products of the GPU in TF32: faster for large batches, less exact
               'resume': True},             # from the newest checkpoint in out; false: out must be a new directory
 }

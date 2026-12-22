@@ -46,7 +46,7 @@ Run directories or input jsons can also be named in place of `--directory`. A ru
 python -m extract.dataset graphs/ dataset/ --features G,V,epsilon
 ```
 3D graphs are given as `.npz` files, directories of them, or `@FILE` listing paths. All samples of a run go to the same
-split.
+split. `training/README.md` describes how to train on it.
 
 | file | |
 |---|---|

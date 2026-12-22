@@ -79,6 +79,10 @@ python3 train.py --model_type=classifier --model_id=1 --device=cuda
 ```
 Log files of the training process are provided in `model/` folder. The training curves can be found in the paper.
 
+## Train on ExaCA data
+`extract/README.md` describes how ExaCA runs become a dataset, and `training/README.md` how to train on it: the same
+models on one or several GPUs, with `python -m training`. `train.py` is for the phase field dataset above.
+
 ## Create a new training dataset
 The size of the full phase field training data is very large. We are figuring out ways to share the raw phase field data. Try generating new phase field data using codes here https://github.com/YigongQin/cuPF    
 To extract graph pairs from a PF `.h5` file for training:
