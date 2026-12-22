@@ -1,6 +1,6 @@
 """Tests for the command lines: python -m extract.graph (3D graphs) and python -m extract.dataset (the training dataset).
 Run with pytest or `python tests/test_cli.py`."""
-import sys, os, io, json, pickle, types, tempfile, subprocess, contextlib, numpy as np
+import sys, os, io, json, pickle, tempfile, subprocess, contextlib, numpy as np
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 sys.path.insert(0, os.path.dirname(__file__))
 from test_graph3d import moving_seeds_grid
@@ -9,15 +9,11 @@ from extract.voxel_grid import VoxelGrid
 from extract.graph3d import build_graph3d
 from extract.graph3d import Graph3D, FIDELITY_KEYS
 from extract.samples import build_samples
-from extract.dataset import save_samples, load_samples, combine_samples, main as dataset
+from extract.shards import ShardSet, read_manifest, sample_to_arrays
+from extract.dataset import main as dataset
 from extract.graph import main as extract
 from extract.checks import Invalid
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-
-
-def samples_of(seed):
-    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5, seed=seed), voxel_size=1.0, dz=1.0))
-    return build_samples(graph3d, 2.0, 1.0, span=3, seed=seed)
 
 
 def graphs_of(d, seeds=(7, 8)):
@@ -42,31 +38,24 @@ def stderr_of(command, args):
     return err.getvalue()
 
 
-def by_run(path):
-    """{run name: its samples in order} of a dataset pickle."""
-    runs = {}
-    for s in load_samples(path):
-        runs.setdefault(s.physical_params['name'], []).append(s)
+def by_run(root):
+    """{run name: its samples in order, each {field: array}} of a dataset."""
+    manifest, runs = read_manifest(root), {}
+    for shards in manifest['splits'].values():
+        data = ShardSet(root, shards)
+        for sample in map(data.sample, range(len(data))):
+            runs.setdefault(manifest['runs'][int(sample['meta.run'][0])]['name'], []).append(sample)
     return runs
 
 
-def test_sample_pickle_needs_no_package(tmp_path=None):
-    d = str(tmp_path or tempfile.mkdtemp())
-    S = samples_of(1)
-    assert all(type(s) is types.SimpleNamespace for s in S)
-    assert b'extract' not in pickle.dumps(S)                       # no reference to this package inside the pickle
-    save_samples(S, os.path.join(d, 'a.pkl')); T = load_samples(os.path.join(d, 'a.pkl'))
-    assert len(T) == len(S) and T[0].span == S[0].span and T[0].features == S[0].features
-    assert np.array_equal(T[0].feature_dicts['joint'], S[0].feature_dicts['joint'])
+def features_of(root):
+    with open(os.path.join(root, 'features.json')) as f:
+        return json.load(f)
 
 
-def test_combine_shuffles_stacks_with_a_fixed_seed():
-    grids = [samples_of(seed) for seed in (1, 2, 3)]
-    D = combine_samples(grids)
-    seeds = [s.physical_params['seed'] for s in D]
-    assert len(D) == sum(map(len, grids)) and sorted(set(seeds)) == [1, 2, 3]
-    assert seeds == [s.physical_params['seed'] for s in combine_samples(grids)]                     # deterministic
-    assert [s.physical_params['seed'] for s in combine_samples(grids, seed=None)] == sorted(seeds)  # given order kept
+def same(a, b):
+    """Whether two lists of samples hold the same arrays, apart from the index of their run."""
+    return len(a) == len(b) and all(np.array_equal(x[field], y[field]) for x, y in zip(a, b) for field in x if field != 'meta.run')
 
 
 def test_extract_alone_names_the_commands():
@@ -107,43 +96,44 @@ def test_extract_writes_one_graph_per_run(tmp_path=None):
 def test_dataset_from_run_graphs(tmp_path=None):
     d = str(tmp_path or tempfile.mkdtemp())
     _, graphs, _ = graphs_of(d)
-    out = os.path.join(d, 'dataset_a.pkl')
+    out = os.path.join(d, 'a')
     dataset([graphs, out, '--span', '3', '--scaling', 'paper'])
-    S = load_samples(out)
-    names = [s.physical_params['name'] for s in S]
-    assert sorted(set(names)) == ['run7', 'run8'] and {s.physical_params['seed'] for s in S} == {7, 8}
-    s = S[0]
-    assert s.features['joint'] == ['x', 'y', 'z', 'G', 'V', 'span', 'dx', 'dy'] and abs(s.physical_params['R'] - 0.558) < 1e-9
-    assert (s.feature_dicts['joint'][:, 3] == 1 - s.physical_params['G'] / 10).all()
-    assert (s.feature_dicts['joint'][:, 4] == s.physical_params['R'] / 2).all()
-    assert all(np.isfinite(s.feature_dicts['grain']).all() for s in S)
-    spec = json.load(open(os.path.join(d, 'dataset_a.json')))
+    S, manifest = by_run(out), read_manifest(out)
+    assert sorted(S) == ['run7', 'run8'] and {run['name']: run['params']['seed'] for run in manifest['runs']} == {'run7': 7, 'run8': 8}
+    assert manifest['schema']['nodes']['joint'] == ['x', 'y', 'z', 'G', 'V', 'span', 'dx', 'dy']
+    params = manifest['runs'][0]['params']
+    assert abs(params['V'] - 0.558) < 1e-9
+    x = S['run7'][0]['x.joint']
+    assert np.allclose(x[:, 3], 1 - params['G'] / 10) and np.allclose(x[:, 4], params['V'] / 2)
+    assert all(np.isfinite(s['x.grain']).all() for samples in S.values() for s in samples)
+    spec = features_of(out)
     assert [f['name'] for f in spec['features']] == ['G', 'V'] and spec['z_range_um'] == 48.0
-    assert spec['runs'] == 2 and spec['samples'] == len(S) and spec['ranges']['V'] == [s.physical_params['R']] * 2
+    assert spec['runs'] == 2 and spec['samples'] == sum(map(len, S.values())) and spec['ranges']['V'] == [params['V']] * 2
     direct = build_samples(Graph3D.load(os.path.join(graphs, 'run7.npz')), span=3)               # the 3D graph alone
-    mine = by_run(out)['run7']
-    assert len(mine) == len(direct) and all(np.array_equal(a.feature_dicts['joint'], b.feature_dicts['joint'])
-                                            and a.physical_params == b.physical_params for a, b in zip(mine, direct))
+    assert same([sample_to_arrays(s, 0) for s in direct], S['run7'])
     listing = os.path.join(d, 'graphs.txt')                                                       # files, @file, jobs
     with open(listing, 'w') as f:
         f.write('\n'.join(os.path.join(graphs, n) for n in ('run7.npz', 'run8.npz')) + '\n')
-    run('extract.dataset', '@' + listing, os.path.join(d, 'dataset_b.pkl'), '--span', '3', '--scaling', 'paper', '--jobs', '2',
-        '--check')
-    assert [s.physical_params['name'] for s in load_samples(os.path.join(d, 'dataset_b.pkl'))] == names
-    dataset([os.path.join(graphs, 'run8.npz'), os.path.join(d, 'dataset_c.pkl'), '--stride', '1', '--z-range', '24', '--check'])
-    C = load_samples(os.path.join(d, 'dataset_c.pkl'))
-    assert [s.physical_params['height'] for s in C[:3]] == [0, 1, 2] and C[0].span == 1            # calibrated span
-    assert np.allclose(C[1].feature_dicts['joint'][:, 2], 0.25 / 24) and (C[0].feature_dicts['joint'][:, 3:5] == 0).all()
-    for args in ([graphs, os.path.join(d, 'graphs2')],                                             # the output is not a pickle
-                 [os.path.join(d, 'x.pkl')],                                                       # no 3D graph
-                 [os.path.join(d, 'run7'), os.path.join(d, 'x.pkl')],                              # a directory without graphs
-                 [out, os.path.join(d, 'x.pkl')],                                                  # a pickle as a source
-                 [graphs, os.path.join(d, 'x.pkl'), '--features', 'G,epsilon'],                    # not a parameter of the runs
-                 [graphs, os.path.join(d, 'x.pkl'), '--features', 'G,seed', '--scaling', 'paper'], # no fixed scaling
-                 [graphs, os.path.join(d, 'x.pkl'), '--features', 'G', '--log', 'V'],
-                 [graphs, os.path.join(d, 'x.pkl'), '--features', 'G', '--spec', os.path.join(d, 'dataset_a.json')]):
+    run('extract.dataset', '@' + listing, os.path.join(d, 'b'), '--span', '3', '--scaling', 'paper', '--jobs', '2', '--check')
+    B = by_run(os.path.join(d, 'b'))
+    assert B.keys() == S.keys() and all(same(B[name], S[name]) for name in S)
+    dataset([os.path.join(graphs, 'run8.npz'), os.path.join(d, 'c'), '--stride', '1', '--z-range', '24', '--check'])
+    C = by_run(os.path.join(d, 'c'))['run8']
+    assert [int(s['meta.layer'][0]) for s in C[:3]] == [0, 1, 2] and C[0]['meta.span'][0] == 1     # calibrated span
+    assert np.allclose(C[1]['x.joint'][:, 2], 0.25 / 24) and (C[0]['x.joint'][:, 3:5] == 0).all()
+    x = os.path.join(d, 'x')
+    for args in ([graphs, x + '.npz'],                                          # a 3D graph as the output
+                 [graphs, x + '.pkl'],
+                 [x],                                                           # no 3D graph
+                 [os.path.join(d, 'run7'), x],                                  # a directory without graphs
+                 [listing, x],                                                  # not a 3D graph
+                 [graphs, out],                                                 # not empty
+                 [graphs, x, '--features', 'G,epsilon'],                        # not a parameter of the runs
+                 [graphs, x, '--features', 'G,seed', '--scaling', 'paper'],     # no fixed scaling
+                 [graphs, x, '--features', 'G', '--log', 'V'],
+                 [graphs, x, '--features', 'G', '--spec', os.path.join(out, 'features.json')]):
         expect(SystemExit, dataset, args)
-    assert not os.path.exists(os.path.join(d, 'x.pkl'))
+    assert not os.path.exists(x)
 
 
 def test_features_are_chosen_when_the_dataset_is_built(tmp_path=None):
@@ -152,29 +142,29 @@ def test_features_are_chosen_when_the_dataset_is_built(tmp_path=None):
     graphs = os.path.join(d, 'graphs')
     extract(['--dataset', os.path.join(d, 'Data1.vtk'), os.path.join(d, 'Data2.vtk'), graphs, '--directory', table,
              '--orientations', csv])
-    fit = os.path.join(d, 'dataset_fit.pkl')
+    fit = os.path.join(d, 'fit')
     dataset([graphs, fit, '--span', '3', '--features', 'G,V,epsilon,material', '--log', 'G'])
     S = by_run(fit)
     assert sorted(S) == ['Data1', 'Data2']
-    assert S['Data1'][0].features['joint'] == ['x', 'y', 'z', 'G', 'V', 'epsilon', 'material=IN718.json',
-                                               'material=SS316L.json', 'span', 'dx', 'dy']
-    row = lambda s: s.feature_dicts['joint'][0, 3:8]
+    assert read_manifest(fit)['schema']['nodes']['joint'] == ['x', 'y', 'z', 'G', 'V', 'epsilon', 'material=IN718.json',
+                                                              'material=SS316L.json', 'span', 'dx', 'dy']
+    row = lambda s: s['x.joint'][0, 3:8]
     assert np.allclose(row(S['Data1'][0]), [0, 0, 1, 0, 1]) and np.allclose(row(S['Data2'][0]), [1, 1, 0, 1, 0])
-    one = os.path.join(d, 'dataset_one.pkl')                                 # one run later, with the same features
-    dataset([os.path.join(graphs, 'Data2.npz'), one, '--span', '3', '--spec', os.path.join(d, 'dataset_fit.json')])
-    assert all(np.array_equal(a.feature_dicts['joint'], b.feature_dicts['joint']) for a, b in zip(load_samples(one), S['Data2']))
-    assert json.load(open(os.path.join(d, 'dataset_one.json')))['features'] == json.load(open(os.path.join(d, 'dataset_fit.json')))['features']
+    one = os.path.join(d, 'one')                                             # one run later, with the same features
+    dataset([os.path.join(graphs, 'Data2.npz'), one, '--span', '3', '--spec', os.path.join(fit, 'features.json')])
+    assert same(by_run(one)['Data2'], S['Data2']) and features_of(one)['features'] == features_of(fit)['features']
     extra = os.path.join(d, 'extra.csv')                                     # a parameter the graphs do not have
     with open(extra, 'w') as f:
         f.write('sim_num,delta_IRF\nData1,0.0007\n2,0.049\n')
-    irf = os.path.join(d, 'dataset_irf.pkl')
+    irf = os.path.join(d, 'irf')
     dataset([graphs, irf, '--span', '3', '--features', 'G,V,delta_IRF', '--params', extra])
-    T = by_run(irf)
-    assert T['Data1'][0].features['joint'][3:6] == ['G', 'V', 'delta_IRF']
-    assert T['Data2'][0].physical_params['run']['delta_IRF'] == 0.049 and T['Data2'][0].physical_params['run']['material'] == 'IN718.json'
-    assert np.allclose(T['Data1'][0].feature_dicts['joint'][:, 5], 0) and np.allclose(T['Data2'][0].feature_dicts['joint'][:, 5], 1)
-    expect(SystemExit, dataset, [graphs, os.path.join(d, 'x.pkl'), '--features', 'G,delta_IRF'])       # without the table
-    expect(SystemExit, dataset, [graphs, os.path.join(d, 'x.pkl'), '--features', 'material', '--log', 'material'])
+    T, manifest = by_run(irf), read_manifest(irf)
+    assert manifest['schema']['nodes']['joint'][3:6] == ['G', 'V', 'delta_IRF']
+    params = {run['name']: run['params'] for run in manifest['runs']}['Data2']
+    assert params['delta_IRF'] == 0.049 and params['material'] == 'IN718.json'
+    assert np.allclose(T['Data1'][0]['x.joint'][:, 5], 0) and np.allclose(T['Data2'][0]['x.joint'][:, 5], 1)
+    expect(SystemExit, dataset, [graphs, os.path.join(d, 'x'), '--features', 'G,delta_IRF'])       # without the table
+    expect(SystemExit, dataset, [graphs, os.path.join(d, 'x'), '--features', 'material', '--log', 'material'])
 
 
 def test_check_failures_end_the_commands(tmp_path=None):
@@ -188,15 +178,15 @@ def test_check_failures_end_the_commands(tmp_path=None):
     command.check_run = builder.check_samples = lambda *args, **kw: ['made up: 1']
     try:
         expect(SystemExit, extract, runs + [os.path.join(d, 'checked'), '--orientations', csv, '--check'])
-        expect(SystemExit, dataset, [graphs, os.path.join(d, 'dataset_x.pkl'), '--check'])
+        expect(SystemExit, dataset, [graphs, os.path.join(d, 'x'), '--check'])
     finally:
         command.check_run, builder.check_samples = real
-    assert os.listdir(os.path.join(d, 'checked')) == [] and not os.path.exists(os.path.join(d, 'dataset_x.pkl'))
+    assert os.listdir(os.path.join(d, 'checked')) == [] and not os.path.exists(os.path.join(d, 'x'))
 
 
 def test_dataset_errors_say_what_is_wrong(tmp_path=None):
     d = str(tmp_path or tempfile.mkdtemp())
-    out = os.path.join(d, 'dataset_x.pkl')
+    out = os.path.join(d, 'x')
     walled = os.path.join(d, 'walled.npz')
     graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_grid(speed=0.5) + 1, voxel_size=1.0, dz=1.0, periodic=(False, True)), wall_id=0)
     graph3d.params = dict(G=2.0, V=1.0)
@@ -222,11 +212,10 @@ def test_run_names_stay_unique(tmp_path=None):
     for campaign, seed in (('a', 1), ('b', 2)):
         src = write_exaca_run(os.path.join(d, 'src', campaign, 'run'), moving_seeds_grid(speed=0.5, seed=seed), seed=seed)
         extract([src, os.path.join(d, campaign, 'graphs'), '--orientations', os.path.join(src, 'orient.csv')])
-    out = os.path.join(d, 'dataset_ab.pkl')
+    out = os.path.join(d, 'ab')
     dataset([os.path.join(d, 'a', 'graphs'), os.path.join(d, 'b', 'graphs'), out, '--span', '3'])
-    S = by_run(out)
-    assert sorted(S) == ['a/graphs/run', 'b/graphs/run'] and S['a/graphs/run'][0].physical_params['seed'] == 1
-    expect(SystemExit, dataset, [os.path.join(d, 'a', 'graphs'), os.path.join(d, 'a', 'graphs', 'run.npz'), out])   # one 3D graph twice
+    assert {run['name']: run['params']['seed'] for run in read_manifest(out)['runs']} == {'a/graphs/run': 1, 'b/graphs/run': 2}
+    expect(SystemExit, dataset, [os.path.join(d, 'a', 'graphs'), os.path.join(d, 'a', 'graphs', 'run.npz'), os.path.join(d, 'aa')])   # one 3D graph twice
 
 
 def test_extract_table_way(tmp_path=None):
