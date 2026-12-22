@@ -63,7 +63,7 @@ def split_paths(paths, vtks):
         raise ValueError('the output directory is required')
     *sources, out = paths
     if out.endswith(('.pkl', '.npz', '.json', '.vtk')) or os.path.isfile(out):
-        raise ValueError(f'{out}: the output is a directory of 3D graphs; python -m extract.dataset builds dataset_NAME.pkl from it')
+        raise ValueError(f'{out}: the output is a directory of 3D graphs; python -m extract.dataset builds the dataset from it')
     if any(s.endswith('.vtk') for s in sources):
         raise ValueError('VTK files go in --dataset, with --directory for their parameters')
     return sources, vtks, out

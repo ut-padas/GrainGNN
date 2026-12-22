@@ -1,7 +1,7 @@
 """GrainGNN training samples from a 3D graph.
 
 A sample is the state of one layer k with the labels of layer k + span, in the attribute layout of
-graph_datastruct.GrainHeterograph so that train.py and data_loader.py read it unchanged:
+graph_datastruct.GrainHeterograph:
   features   grain: x, y, z, area, cosx, sinx, cosz, sinz, span, darea     joint: x, y, z, <run parameters>, span, dx, dy
   targets    grain: darea (x20)                                            joint: dx, dy (x5)
   events     grain_event  1 for a grain without voxels at k + span
@@ -53,8 +53,8 @@ def joint_features(names=PARAM_FEATURES):
 
 
 def new_sample(span, names=PARAM_FEATURES):
-    """One training sample: a plain namespace (so the pickle loads without this package) whose attribute names
-    follow graph_datastruct.GrainHeterograph. `names`: those of the run-parameter features."""
+    """One training sample: a namespace with the attribute names of graph_datastruct.GrainHeterograph. `names`: those
+    of the run-parameter features."""
     return SimpleNamespace(
         features={'grain': GRAIN_FEATURES + HISTORY['grain'], 'joint': joint_features(names) + HISTORY['joint']},
         targets={k: list(v) for k, v in TARGETS.items()},

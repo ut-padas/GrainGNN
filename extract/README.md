@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | `python -m extract.graph` | ExaCA runs -> 3D graphs, once per run |
-| `python -m extract.dataset` | 3D graphs -> the dataset `train.py` reads, once per choice of features |
+| `python -m extract.dataset` | 3D graphs -> the training dataset |
 
 ## Install
 
@@ -43,25 +43,33 @@ Run directories or input jsons can also be named in place of `--directory`. A ru
 ## Dataset
 
 ```sh
-python -m extract.dataset graphs/ dataset_exaca.pkl --features G,V,epsilon
-python train.py --dataset exaca
+python -m extract.dataset graphs/ dataset/ --features G,V,epsilon
 ```
-3D graphs are given as `.npz` files, directories of them, or `@FILE` listing paths. `dataset_NAME.json`, written
-with the dataset, holds its features and scaling.
+3D graphs are given as `.npz` files, directories of them, or `@FILE` listing paths. All samples of a run go to the same
+split.
+
+| file | |
+|---|---|
+| `manifest.json` | the layout of the samples, the runs with their parameters, the shards of each split |
+| `features.json` | the features and their scaling |
+| `train/`, `val/` | the shards: `.npz` files of `--runs-per-shard` runs each |
 
 | option | default | |
 |---|---|---|
 | `--features NAMES` | G,V | run parameters on the junctions; a text parameter (`material`) gives one 0/1 feature per value |
 | `--scaling fit\|paper` | fit | `fit`: each feature spans 0..1 over the runs; `paper`: `G` as 1 - G/10, `V` as V/2, `epsilon` as epsilon/0.004 |
 | `--log NAMES` | | features fitted in log10 |
-| `--spec FILE` | | the `dataset_NAME.json` of an earlier dataset, in place of the three options above |
+| `--spec FILE` | | the `features.json` of an earlier dataset, in place of the three options above |
 | `--params TABLE` | | table with further parameters of the runs, by run name |
 | `--span N` | per run | layers between a state and its labels |
 | `--stride N` | span / 2 | layers between the samples of a run |
 | `--z-range UM` | 48 | height that z and span are scaled by |
 | `--check` | | verify the samples of every run against its 3D graph |
-| `--jobs N` | 1 | runs in parallel |
+| `--jobs N` | 1 | shards in parallel |
 | `--shuffle-seed N` | 35 | run order in the dataset; `-1` keeps the given order |
+| `--val-fraction X` | 0.05 | fraction of the runs for val |
+| `--val-runs FILE` | | the runs for val, by name |
+| `--runs-per-shard N` | 16 | at least as many train shards are needed as GPUs |
 
 ## Checks
 
@@ -75,7 +83,8 @@ with the dataset, holds its features and scaling.
 pip install ".[test]"
 pytest tests/test_voxel_cleanup.py tests/test_graph2d.py tests/test_graph3d.py \
        tests/test_grain_removal.py tests/test_features.py tests/test_samples.py tests/test_fidelity.py \
-       tests/test_checks.py tests/test_exaca_reader.py tests/test_cli.py tests/test_exaca_runs.py
+       tests/test_checks.py tests/test_exaca_reader.py tests/test_cli.py tests/test_shards.py \
+       tests/test_exaca_runs.py
 ```
 
-Rollout test data, which needs the training code: `exaca_rollout_data.py` at the repository root (`--spec dataset_NAME.json`).
+Rollout test data, which needs the training code: `exaca_rollout_data.py` at the repository root (`--spec dataset/features.json`).

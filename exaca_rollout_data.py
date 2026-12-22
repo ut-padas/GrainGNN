@@ -5,7 +5,7 @@ The 3D graph comes from extract (build_graph3d, remove_unsupported_grains) and i
 0.08 um / 501 px images (nearest neighbour) and 0.4 um frames from z = 2 um, so test.py, GNN_update and the QoIs run
 unchanged. R, in the file name and in graph_trajectory, is V under its legacy name.
 usage: python exaca_rollout_data.py <run dir | input json> --orientations csv --save_dir graphs/exaca/
-The run parameters on the junctions are those of the model: --spec dataset_NAME.json, the spec written with its
+The run parameters on the junctions are those of the model: --spec features.json, the spec written with its
 training dataset (extract.dataset), or --features NAMES with the fixed scalings (default G,V).
 A VTK file without a run directory takes its parameters from its row in --directory TABLE, as in python -m extract.graph.
 """
@@ -148,7 +148,7 @@ def main():
     parser.add_argument('--save_dir', default='./graphs/exaca/')
     parser.add_argument('--theta-x', choices=('tilted', 'lateral'), default='tilted')
     how = parser.add_mutually_exclusive_group()
-    how.add_argument('--spec', metavar='FILE', help='spec of the training dataset (dataset_NAME.json): its features')
+    how.add_argument('--spec', metavar='FILE', help='spec of the training dataset (its features.json): its features')
     how.add_argument('--features', default='G,V', help='run parameters on the junctions with the fixed scalings of '
                      'extract.features.PAPER (default G,V)')
     parser.add_argument('--span', type=int, help='frames per step (default: the training grid value at G, R)')

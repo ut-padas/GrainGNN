@@ -53,7 +53,7 @@ $REPO/exaca/run_tasks.sh out
 Several nodes: a job array (`#SBATCH --array=0-3`). Then the dataset, with the features chosen here:
 
 ```
-python -m extract.dataset $(sed 's|.*|out/&/&.npz|' out/tasks.txt) dataset_exaca.pkl --features G,V,epsilon
+python -m extract.dataset $(sed 's|.*|out/&/&.npz|' out/tasks.txt) dataset/ --features G,V,epsilon
 ```
 
 Other features or scalings: build the dataset again from the same 3D graphs (`extract/README.md`).
@@ -62,5 +62,5 @@ Other features or scalings: build the dataset again from the same 3D graphs (`ex
 
 ```
 awk -F, 'NR > 1 && $4 < 2e6 {print "out/" $1 "/" $1 ".npz"}' out/directory.csv > lowG.txt          # G < 2 K/um
-python -m extract.dataset @lowG.txt dataset_lowG.pkl --features G,V,epsilon
+python -m extract.dataset @lowG.txt dataset_lowG/ --features G,V,epsilon
 ```
