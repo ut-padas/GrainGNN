@@ -75,16 +75,30 @@ def criterion(data, pred, mask, edge_dict, args, hp):
 
 # Frontier: each GCD's closest L3 region is 8 cores; the first core of each region is reserved for the OS.
 _FRONTIER_L3_BASE = {4: 0, 5: 8, 2: 16, 3: 24, 6: 32, 7: 40, 0: 48, 1: 56}
+# Lux: each MI355X is attached to one 16-core NUMA node (cores 16*node to 16*node+15, no SMT, none reserved).
+_LUX_NUMA_NODE = {0: 1, 1: 2, 2: 3, 3: 0, 4: 5, 5: 6, 6: 7, 7: 4}
+
+
+def _frontier_cores(rank):
+    base = _FRONTIER_L3_BASE.get(rank)
+    if base is None:
+        return set()
+    return {core + offset for core in range(base + 1, base + 8) for offset in (0, 64)}
+
+
+def _lux_cores(rank):
+    node = _LUX_NUMA_NODE.get(rank)
+    return set() if node is None else set(range(16 * node, 16 * node + 16))
+
+
+_CPU_MAPS = {"frontier": _frontier_cores, "lux": _lux_cores}
 
 
 def _bind_cpus_to_gpu(rank):
-    if os.environ.get("LMOD_SYSTEM_NAME", "").lower() != "frontier":
+    cores_for = _CPU_MAPS.get(os.environ.get("LMOD_SYSTEM_NAME", "").lower())
+    if cores_for is None or not hasattr(os, "sched_setaffinity"):
         return
-    base = _FRONTIER_L3_BASE.get(rank)
-    if base is None or not hasattr(os, "sched_setaffinity"):
-        return
-    wanted = {core + offset for core in range(base + 1, base + 8) for offset in (0, 64)}
-    cores = wanted & os.sched_getaffinity(0)
+    cores = cores_for(rank) & os.sched_getaffinity(0)
     if cores:
         os.sched_setaffinity(0, cores)
 
