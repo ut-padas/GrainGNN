@@ -538,7 +538,7 @@ class GrainNN_regressor(nn.Module):
             x_dict['grain'][:, self.features['grain'].index('extraV')] = volume_change   # extra volume v
         
         # gradients
-        x_dict['joint'][:, 6:8] = junction_change  # dx, dy
+        x_dict['joint'][:, -2:] = junction_change  # dx, dy (the last two joint features)
         x_dict['grain'][:, -1]  = grain_change     # ds
         
        # return x_dict
@@ -1076,7 +1076,7 @@ class GrainNN_classifier(torch.nn.Module):
        # print(save_prev)
         for p in pairs:
             y_dict['joint'][p] = self.scaling['joint']*(x_dict['joint'][p,:2] - save_prev[int(p)])           
-            x_dict['joint'][p, 6:8] =  y_dict['joint'][p]  
+            x_dict['joint'][p, -2:] =  y_dict['joint'][p]  
         
 
         return force_elim

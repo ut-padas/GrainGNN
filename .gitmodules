@@ -1,0 +1,4 @@
+[submodule "external/ExaCA"]
+	path = external/ExaCA
+	url = https://github.com/MattRolchigo/ExaCA.git
+	branch = pipit

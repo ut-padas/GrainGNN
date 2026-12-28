@@ -1,50 +1,62 @@
-"""GrainGNN training samples from a tracked stack (layer 3, part 2).
+"""GrainGNN training samples from a 3D graph.
 
 A sample is the state of one layer k with the labels of layer k + span, in the attribute layout of
-graph_datastruct.GrainHeterograph so that train.py and data_loader.py read it unchanged:
-  features   grain: x, y, z, area, cosx, sinx, cosz, sinz, span, darea     joint: x, y, z, G, R, span, dx, dy
+graph_datastruct.GrainHeterograph:
+  features   grain: x, y, z, area, cosx, sinx, cosz, sinz, span, darea     joint: x, y, z, <run parameters>, span, dx, dy
   targets    grain: darea (x20)                                            joint: dx, dy (x5)
-  events     grain_event: the grain is gone at k + span.  edge_event: the two junctions are still joined at
-             k + span by a boundary between a different pair of grains while both grains of the old pair still
-             exist (1, a neighbour switch), still joined otherwise (0: same pair, or the pair changed because one
-             of its grains was eliminated and a neighbour took over the boundary, which the grain event covers),
-             or no longer joined (-100).  edge: signed change of the straight edge length (x2.5), negative
-             through a switch.
-  masks      grain: has cells at k.  joint: the slot holds the same junction with the same triple at k and
-             k + span.  edge: edge_event >= 0.
+  events     grain_event  1 for a grain without voxels at k + span
+             edge_event   by what joins the two junctions of the edge at k + span:
+                            1     a boundary between another pair of grains, both grains of the old pair still there
+                                  (a neighbour switch)
+                            0     any other boundary: the same pair, or a pair that changed because one of its grains
+                                  was eliminated (the grain event covers that)
+                            -100  none, or one of the two junctions is gone (NO_EDGE)
+             edge         change of the straight edge length (x2.5); the new length counts negative through a switch
+  masks      grain: has voxels at k.  joint: exists at k and k + span with the same triple.  edge: edge_event >= 0.
   edges      grain -> joint (push) and joint -> grain (pull) for the three grains of every junction, weighted by
              the junction-to-centroid distance; joint -> joint (connect) in both directions, weighted by the
              straight length.
-Units: positions in the unit square (cells / image size), area as a fraction of the slice, z and span as
-fractions of Z_RANGE_UM (the height of the paper's trajectories: 120 frames of 0.4 um), G and R as 1 - G/10 and
-R/2 as in the paper. Displacements are the shortest periodic difference and positions stay in the unit square.
-Grain ids inside a sample are 1..G in the row order of the Trajectory; `gids` keeps the original ids. The history
-columns (darea, dx, dy) hold the change over the previous span, zero for a junction that was not there. A junction
-that is gone at k + span carries the legacy signature target -5 * (x, y), i.e. a zero next row, and is masked.
-One span per stack, chosen by the paper's rule unless given: the largest choice for which a window of that
-height holds on average fewer than 9 switches and 4.5 eliminations.
+Units: positions in the unit square (voxels / image size), area as a fraction of the layer, z and span as
+fractions of Z_RANGE_UM (the height of the paper's trajectories: 120 frames of 0.4 um). The run parameters are
+scaled by their features (features.py; default G, V as in the paper). Displacements are the shortest periodic
+difference, edge lengths those of the edge vectors, and positions stay in the unit square.
+vertex2joint names the grains 1..G (row + 1, in the row order of the Graph3D); `gids` keeps the original ids. The
+history columns (darea, dx, dy) hold the change over the previous span, zero for a junction that was not there and
+where k < span. A junction that is gone at k + span carries the legacy signature target -5 * (x, y), i.e. a zero
+next row, and has mask 0.
+'joint' is the name of a junction in this layout and in the models; the rest of the package says junction.
+One span per run, chosen by the paper's rule unless given (calibrate_span).
 """
 import numpy as np
 from dataclasses import dataclass
 from types import SimpleNamespace
-from .periodic_grid import wrap_delta
+from .periodic_grid import image_near, unit_delta
+from .features import as_features, feature_values
 
 GRAIN_FEATURES = ['x', 'y', 'z', 'area', 'cosx', 'sinx', 'cosz', 'sinz', 'span']
-JOINT_FEATURES = ['x', 'y', 'z', 'G', 'R', 'span']
+PARAM_FEATURES = ('G', 'V')                       # default run parameters on the junctions, between z and span
 HISTORY = {'grain': ['darea'], 'joint': ['dx', 'dy']}
 TARGETS = {'grain': ['darea'], 'joint': ['dx', 'dy']}
-SCALING = {'grain': 20, 'joint': 5}
+SCALING = {'grain': 20, 'joint': 5}               # the targets are multiplied by these
+EDGE_SCALING = 0.5 * SCALING['joint']             # and the change of an edge length by this
 EDGE_TYPES = [('grain', 'push', 'joint'), ('joint', 'pull', 'grain'), ('joint', 'connect', 'joint')]
-Z_RANGE_UM = 48.0
+PUSH, PULL, CONNECT = EDGE_TYPES
+Z_RANGE_UM = 48.0                                 # default height that z and span are fractions of
 SPAN_CHOICES_UM = (2.4, 3.2, 4.0, 4.8, 6.0, 8.0, 9.6, 12.0, 16.0, 24.0, 48.0)     # the paper's 6..120 frames
-NO_EDGE = -100
+MAX_SWITCHES, MAX_ELIMINATIONS = 9, 4.5           # calibrate_span: events in a window of one span, on average
+NO_EDGE = -100                                    # edge_event of an edge that is gone at k + span
 
 
-def new_sample(span):
-    """One training sample: a plain namespace (so the pickle loads without this package) whose attribute names
-    follow graph_datastruct.GrainHeterograph."""
+def joint_features(names=PARAM_FEATURES):
+    """Junction feature names without the history columns; `names` those of the run-parameter features."""
+    return ['x', 'y', 'z', *names, 'span']
+
+
+def new_sample(span, names=PARAM_FEATURES):
+    """One training sample: a namespace with the attribute names of graph_datastruct.GrainHeterograph. `names`: those
+    of the run-parameter features."""
     return SimpleNamespace(
-        features={'grain': GRAIN_FEATURES + HISTORY['grain'], 'joint': JOINT_FEATURES + HISTORY['joint']},
+        features={'grain': GRAIN_FEATURES + HISTORY['grain'], 'joint': joint_features(names) + HISTORY['joint']},
         targets={k: list(v) for k, v in TARGETS.items()},
         events={'grain_event': 'elimination', 'edge_event': 'rotation'},
         edge_type=list(EDGE_TYPES), targets_scaling=dict(SCALING),
@@ -52,178 +64,245 @@ def new_sample(span):
         mask={}, additional_features={}, physical_params={}, vertex2joint={}, edges=[], gids=None, span=int(span))
 
 
-def unit_delta(b, a, periodic):
-    """Shortest difference b - a in the unit square, per axis where periodic."""
-    d = np.asarray(b, float) - np.asarray(a, float)
-    d[..., 0] = wrap_delta(d[..., 0], 1.0, periodic[0])
-    d[..., 1] = wrap_delta(d[..., 1], 1.0, periodic[1])
-    return d
-
-
 def span_choices(dz, n_layers, choices_um=SPAN_CHOICES_UM):
-    """The paper's span choices converted to layers of spacing dz, those shorter than the stack."""
+    """The paper's span choices converted to layers of spacing dz, those shorter than the grid."""
     layers = sorted({max(1, int(round(um / dz))) for um in choices_um})
     return [s for s in layers if s < n_layers] or [1]
 
 
-def calibrate_span(traj, choices):
-    """Largest choice whose window holds on average fewer than 9 switches and 4.5 eliminations, else the smallest.
-    The legacy rule (graph_trajectory.py train mode), with its event counts per 120 frames turned into rates."""
-    kinds = traj.events['kind']
+def calibrate_span(graph3d, choices):
+    """Largest choice whose window holds on average fewer than MAX_SWITCHES switches and MAX_ELIMINATIONS
+    eliminations, else the smallest. The legacy rule (graph_trajectory.py train mode), with its event counts per
+    120 frames turned into rates."""
+    kinds = graph3d.events['kind']
     n_switch, n_elim = int((kinds == 'switch').sum()), int((kinds == 'eliminate').sum())
-    T = max(traj.n_layers - 1, 1)
-    ok = [s for s in choices if n_switch * s / T < 9 and n_elim * s / T < 4.5]
-    return max(ok) if ok else choices[0]
+    steps = max(graph3d.n_layers - 1, 1)
+    allowed = [s for s in choices if n_switch * s / steps < MAX_SWITCHES and n_elim * s / steps < MAX_ELIMINATIONS]
+    return max(allowed) if allowed else choices[0]
+
+
+def default_span(graph3d):
+    """The span of a run when none is given: calibrate_span over the paper's choices."""
+    return calibrate_span(graph3d, span_choices(graph3d.dz, graph3d.n_layers))
 
 
 @dataclass
 class Prepared:
-    """A Trajectory in sample units: positions and centroids in the unit square, areas as fractions of the slice."""
-    traj: object
-    pos: np.ndarray            # (K, J, 2), smoothed when available
-    cen: np.ndarray            # (K, G, 2)
+    """A Graph3D in sample units: positions and centroids in the unit square, areas as fractions of the layer."""
+    graph3d: object
+    pos: np.ndarray            # (K, J, 2)
+    centroid: np.ndarray       # (K, G, 2)
     area: np.ndarray           # (K, G)
-    occupied: np.ndarray       # (K, J) bool
+    present: np.ndarray        # (K, J) bool
     alive: np.ndarray          # (K, G) bool
     orient: np.ndarray         # (G, 4) cosx, sinx, cosz, sinz; zeros where the orientation is unknown
-    z: np.ndarray              # (K,) height as a fraction of z_range_um
+    z: np.ndarray              # (K,) height above layer 0 as a fraction of z_range_um
     row_of: dict               # grain id -> row
 
 
-def prepare(traj, z_range_um, use_smooth):
-    H, W = traj.shape
+def prepare(graph3d, z_range_um):
+    """The Graph3D in sample units (Prepared)."""
+    H, W = graph3d.shape
     size = np.array([W, H], float)
-    P = traj.pos_smooth if use_smooth and traj.pos_smooth is not None else traj.pos
-    tx, tz = traj.theta[:, 0], traj.theta[:, 1]
-    return Prepared(traj, P / size, traj.centroid / size, traj.area / float(H * W), traj.occupied(), traj.alive(),
-                    np.nan_to_num(np.column_stack([np.cos(tx), np.sin(tx), np.cos(tz), np.sin(tz)])),
-                    np.arange(traj.n_layers) * traj.dz / z_range_um, {int(g): r for r, g in enumerate(traj.gids.tolist())})
+    theta_x, theta_z = graph3d.theta[:, 0], graph3d.theta[:, 1]
+    orient = np.nan_to_num(np.column_stack([np.cos(theta_x), np.sin(theta_x), np.cos(theta_z), np.sin(theta_z)]))
+    z = np.arange(graph3d.n_layers) * graph3d.dz / z_range_um
+    row_of = {int(g): r for r, g in enumerate(graph3d.gids.tolist())}
+    return Prepared(graph3d=graph3d, pos=graph3d.pos / size, centroid=graph3d.centroid / size, area=graph3d.area / float(H * W),
+                    present=graph3d.present(), alive=graph3d.alive(), orient=orient, z=z, row_of=row_of)
 
 
-def grain_state(P, k, p, span_feature):
-    """(G, 10) grain features of layer k; p is the history layer or None."""
-    live = P.alive[k]
-    grain = np.zeros((len(P.row_of), len(GRAIN_FEATURES) + len(HISTORY['grain'])))
-    grain[live, 0:2] = P.cen[k, live]
-    grain[:, 2], grain[:, 3], grain[:, 8] = P.z[k], P.area[k], span_feature
-    grain[live, 4:8] = P.orient[live]
-    if p is not None:
-        grain[:, 9] = SCALING['grain'] * (P.area[k] - P.area[p])
+def grain_state(prep, k, k_prev, span_feature):
+    """(G, 10) grain features of layer k; k_prev is the history layer or None."""
+    live = prep.alive[k]
+    grain = np.zeros((len(prep.row_of), len(GRAIN_FEATURES) + len(HISTORY['grain'])))
+    grain[live, 0:2] = prep.centroid[k, live]                  # x, y
+    grain[:, 2] = prep.z[k]
+    grain[:, 3] = prep.area[k]
+    grain[live, 4:8] = prep.orient[live]                       # cosx, sinx, cosz, sinz
+    grain[:, 8] = span_feature
+    if k_prev is not None:
+        grain[:, 9] = SCALING['grain'] * (prep.area[k] - prep.area[k_prev])     # darea
     return grain
 
 
-def joint_state(P, k, p, G, R, span_feature):
-    """(J, 8) junction features of layer k: position, z, G, R, span and the displacement over the previous span
-    for a junction that was already there at p."""
-    occ, t = P.occupied[k], P.traj.track
-    joint = np.zeros((P.pos.shape[1], len(JOINT_FEATURES) + len(HISTORY['joint'])))
-    joint[occ, 0:2] = P.pos[k, occ]
-    joint[:, 2], joint[:, 3], joint[:, 4], joint[:, 5] = P.z[k], 1 - G / 10, R / 2, span_feature
-    if p is not None:
-        same = occ & P.occupied[p] & (t[k] == t[p])
-        joint[same, 6:8] = SCALING['joint'] * unit_delta(P.pos[k, same], P.pos[p, same], P.traj.periodic)
+def junction_state(prep, k, k_prev, values, span_feature):
+    """(J, 6 + len(values)) junction features of layer k: position, z, the run-parameter features `values`, span
+    and the displacement over the previous span for a junction that was already there at k_prev."""
+    present, n_params = prep.present[k], len(values)
+    joint = np.zeros((prep.pos.shape[1], 4 + n_params + len(HISTORY['joint'])))
+    joint[present, 0:2] = prep.pos[k, present]               # x, y
+    joint[:, 2] = prep.z[k]                                  # z, the run parameters and span on every row, present or not
+    joint[:, 3:3 + n_params] = values
+    joint[:, 3 + n_params] = span_feature
+    if k_prev is not None:
+        same = prep.present[k] & prep.present[k_prev]
+        moved = unit_delta(prep.pos[k, same], prep.pos[k_prev, same], prep.graph3d.periodic)
+        joint[same, -2:] = SCALING['joint'] * moved            # dx, dy
     return joint
 
 
-def joint_targets(P, k, n):
-    """Displacement targets (J, 2), the junction mask (J,), and `stays`: the slots holding the same junction at k
-    and n. A junction gone at n gets the legacy signature -5 * (x, y), a zero next row."""
-    t, tri = P.traj.track, P.traj.triple
-    occ = P.occupied[k]
-    stays = occ & P.occupied[n] & (t[k] == t[n])
-    target = np.zeros((P.pos.shape[1], 2))
-    target[stays] = SCALING['joint'] * unit_delta(P.pos[n, stays], P.pos[k, stays], P.traj.periodic)
-    gone = occ & ~stays
-    target[gone] = -SCALING['joint'] * P.pos[k, gone]
-    mask = stays & np.all(tri[k] == tri[n], axis=1)
+def junction_targets(prep, k, k_next):
+    """Displacement targets (J, 2), the junction mask (J,), and `stays`: the junctions present at both k and
+    k_next. A junction gone at k_next gets the legacy signature -5 * (x, y), a zero next row."""
+    triple = prep.graph3d.triple
+    stays = prep.present[k] & prep.present[k_next]
+    target = np.zeros((prep.pos.shape[1], 2))
+    target[stays] = SCALING['joint'] * unit_delta(prep.pos[k_next, stays], prep.pos[k, stays], prep.graph3d.periodic)
+    gone = prep.present[k] & ~stays
+    target[gone] = -SCALING['joint'] * prep.pos[k, gone]
+    mask = stays & np.all(triple[k] == triple[k_next], axis=1)
     return target, mask, stays
 
 
-def edge_labels(P, k, n, stays):
-    """Connect edges of layer k in both directions: index (2, 2E), weights (2E, 1), and per edge the event, the
-    signed length-change target and the mask (rules in the module docstring)."""
-    traj = P.traj
-    e = traj.edges_of(k)
-    slots, pairs = traj.edge_slots[e], traj.edge_pair[e]
+def edge_lengths(prep, k):
+    """Straight length of every edge of layer k in the unit square, along its vector."""
+    graph3d = prep.graph3d
+    rows = graph3d.edges_of(k)
+    a, b = graph3d.edge_junctions[rows].T
+    H, W = graph3d.shape
+    vector = image_near(prep.pos[k, b] - prep.pos[k, a], graph3d.edge_vector[rows] / (W, H), (1, 1), graph3d.periodic)
+    return np.hypot(vector[:, 0], vector[:, 1])
+
+
+def edges_joining(prep, k):
+    """{the two junctions of an edge of layer k: {its grain pair: its length}}: what joins two junctions in layer k."""
+    graph3d = prep.graph3d
+    rows = graph3d.edges_of(k)
     joined = {}
-    for (a, b), pr in zip(traj.edge_slots[traj.edges_of(n)].tolist(), traj.edge_pair[traj.edges_of(n)].tolist()):
-        joined.setdefault(frozenset((a, b)), set()).add(tuple(pr))
-    E = len(slots)
+    ends_of, pairs = graph3d.edge_junctions[rows].tolist(), graph3d.edge_pair[rows].tolist()
+    for ends, pair, length in zip(ends_of, pairs, edge_lengths(prep, k).tolist()):
+        joined.setdefault(frozenset(ends), {})[tuple(pair)] = length
+    return joined
+
+
+def edge_labels(prep, k, k_next, stays):
+    """Connect edges of layer k in both directions: index (2, 2E), weights (2E, 1), and per edge the event, the
+    signed length-change target and the mask (rules in the module docstring). The length at k_next is that of the
+    edge joining the two junctions there: the one between the same grains, else the shortest."""
+    graph3d = prep.graph3d
+    rows = graph3d.edges_of(k)
+    ends_of, pairs = graph3d.edge_junctions[rows], graph3d.edge_pair[rows]
+    joined = edges_joining(prep, k_next)
+    still_there = lambda grain: prep.alive[k_next, prep.row_of[grain]]
+    E = len(ends_of)
     event, target, mask = np.full(E, NO_EDGE, int), np.zeros(E), np.zeros(E, int)
-    length = np.hypot(*unit_delta(P.pos[k, slots[:, 1]], P.pos[k, slots[:, 0]], traj.periodic).T) if E else np.zeros(0)
-    for i, ((a, b), pr) in enumerate(zip(slots.tolist(), pairs.tolist())):
-        key = frozenset((a, b))
-        if stays[a] and stays[b] and key in joined:
-            switched = tuple(pr) not in joined[key] and bool(P.alive[n, P.row_of[pr[0]]] and P.alive[n, P.row_of[pr[1]]])
-            length_n = float(np.hypot(*unit_delta(P.pos[n, b], P.pos[n, a], traj.periodic)))
-            event[i], mask[i] = int(switched), 1
-            target[i] = 0.5 * SCALING['joint'] * ((-length_n if switched else length_n) - length[i])
+    length = edge_lengths(prep, k)
+    for i, (ends, pair) in enumerate(zip(ends_of.tolist(), pairs.tolist())):
+        later = joined.get(frozenset(ends))                    # the edges joining the two junctions at k_next
+        if later is None or not (stays[ends[0]] and stays[ends[1]]):
+            continue
+        pair = tuple(pair)
+        switched = pair not in later and bool(still_there(pair[0]) and still_there(pair[1]))
+        length_next = later.get(pair, min(later.values()))
+        event[i], mask[i] = int(switched), 1
+        target[i] = EDGE_SCALING * ((-length_next if switched else length_next) - length[i])
     both = lambda x: np.concatenate([x, x])
-    index = np.vstack([np.concatenate([slots[:, 0], slots[:, 1]]), np.concatenate([slots[:, 1], slots[:, 0]])]).astype(np.int64)
+    first, second = ends_of.T
+    index = np.vstack([np.concatenate([first, second]), np.concatenate([second, first])]).astype(np.int64)
     return index, both(length)[:, None], both(event), both(target), both(mask)
 
 
-def grain_joint_edges(P, k):
-    """Push edges, grain row -> slot, for the three grains of every junction of layer k, weighted by the
+def grain_junction_edges(prep, k):
+    """Push edges, grain row -> junction, for the three grains of every junction of layer k, weighted by the
     junction-to-centroid distance. The pull edges are the same rows reversed."""
-    js = np.flatnonzero(P.occupied[k])
-    g_rows = np.array([P.row_of[int(g)] for j in js for g in P.traj.triple[k, j]], int)
-    j_rows = np.repeat(js, 3)
-    w = np.hypot(*unit_delta(P.pos[k, j_rows], P.cen[k, g_rows], P.traj.periodic).T) if len(js) else np.zeros(0)
-    return np.vstack([g_rows, j_rows]).astype(np.int64), w[:, None]
+    junctions = np.flatnonzero(prep.present[k])
+    grain_rows = np.array([prep.row_of[int(g)] for j in junctions for g in prep.graph3d.triple[k, j]], int)
+    junction_rows = np.repeat(junctions, 3)
+    distance = np.hypot(*unit_delta(prep.pos[k, junction_rows], prep.centroid[k, grain_rows], prep.graph3d.periodic).T)
+    return np.vstack([grain_rows, junction_rows]).astype(np.int64), distance[:, None]
 
 
-def build_samples(traj, G, R, span=None, stride=None, seed=0, z_range_um=Z_RANGE_UM, use_smooth=True):
-    """Samples of every snapshot k = 0, stride, 2 stride, ... with k + span inside the stack (see module docstring).
+def layer_sample(prep, k, k_prev, span, names, values, span_feature):
+    """The sample of layer k: its state, with the history from layer k_prev (None: no history), and the labels of
+    layer k + span. `names`, `values`: the run-parameter features. physical_params is left to the caller."""
+    graph3d, k_next = prep.graph3d, k + span
+    joint_target, joint_mask, stays = junction_targets(prep, k, k_next)
+    connect, connect_weight, edge_event, edge_target, edge_mask = edge_labels(prep, k, k_next, stays)
+    push, push_weight = grain_junction_edges(prep, k)
+    live = prep.alive[k]
+    s = new_sample(span, names)
+    s.feature_dicts = {'grain': grain_state(prep, k, k_prev, span_feature),
+                       'joint': junction_state(prep, k, k_prev, values, span_feature)}
+    s.target_dicts = {'grain': (SCALING['grain'] * (prep.area[k_next] - prep.area[k]))[:, None], 'joint': joint_target,
+                      'grain_event': (live & ~prep.alive[k_next]).astype(int), 'edge_event': edge_event, 'edge': edge_target}
+    s.mask = {'grain': live.astype(int)[:, None], 'joint': joint_mask.astype(int)[:, None], 'edge': edge_mask}
+    s.edge_index_dicts = {PUSH: push, PULL: push[::-1].copy(), CONNECT: connect}
+    s.edge_weight_dicts = {PUSH: push_weight, PULL: push_weight, CONNECT: connect_weight}
+    s.vertex2joint = {int(j): tuple(prep.row_of[int(g)] + 1 for g in graph3d.triple[k, j])
+                      for j in np.flatnonzero(prep.present[k])}
+    s.edges = connect.T.tolist()
+    s.gids = graph3d.gids.copy()
+    return s
 
-    span      layers (default: calibrate_span);  stride   layers between snapshots (default span // 2)
-    A snapshot is skipped when layer k, k + span or the history layer k - span is not valid.
+
+def run_info(graph3d, run_params):
+    """physical_params of every sample of a run: its name, G, R (= V) and seed under the legacy keys, and all run
+    parameters under 'run'."""
+    info = {'name': graph3d.name}
+    if 'G' in run_params:
+        info['G'] = float(run_params['G'])
+    if 'V' in run_params:
+        info['R'] = float(run_params['V'])
+    info['seed'] = int(run_params.get('seed', 0))
+    info['run'] = run_params
+    return info
+
+
+def build_samples(graph3d, G=None, R=None, span=None, stride=None, seed=None, z_range_um=Z_RANGE_UM, params=None,
+                  features=PARAM_FEATURES):
+    """The samples of a 3D graph: one for every layer k = 0, stride, 2 stride, ... with k + span inside the grid,
+    as a list of namespaces (module docstring). A layer is skipped when it, k + span or k - span is not valid. The
+    box must be periodic in x and y: a junction on a wall has no third grain.
+
+    span        layers between a state and its labels (default: default_span)
+    stride      layers between samples (default: span // 2)
+    z_range_um  the height z and span are fractions of
+    features    the run parameters on the junctions: Feature objects (features.fit_features), or names with a fixed
+                scaling (features.PAPER)
+    params      run parameters added to those of the 3D graph; G, R (= V) and seed are short for three of them
+    All run parameters are kept as physical_params['run'], the run name as physical_params['name'].
     """
-    K = traj.n_layers
-    span = int(span) if span else calibrate_span(traj, span_choices(traj.dz, K))
+    if not all(graph3d.periodic):
+        raise ValueError(f'samples need a box periodic in x and y, not periodic (x, y) = {tuple(graph3d.periodic)}')
+    K = graph3d.n_layers
+    span = int(span) if span else default_span(graph3d)
     stride = max(1, int(stride) if stride else span // 2)
-    span_feature = span * traj.dz / z_range_um
-    P = prepare(traj, z_range_um, use_smooth)
+    span_feature = span * graph3d.dz / z_range_um
+    prep = prepare(graph3d, z_range_um)
+    run_params = {**graph3d.params, **(params or {})}
+    run_params.update({key: value for key, value in (('G', G), ('V', R), ('seed', seed)) if value is not None})
+    features = as_features(features)
+    names, values = [f.name for f in features], feature_values(features, run_params)
+    info = run_info(graph3d, run_params)                          # one dict for all samples of the run
     samples = []
     for k in range(0, K - span, stride):
-        n, p = k + span, (k - span if k - span >= 0 else None)
-        if not (traj.valid[k] and traj.valid[n]) or (p is not None and not traj.valid[p]):
+        k_prev = k - span if k >= span else None               # the history layer
+        if not (graph3d.valid[k] and graph3d.valid[k + span]) or (k_prev is not None and not graph3d.valid[k_prev]):
             continue
-        target, mask, stays = joint_targets(P, k, n)
-        connect, connect_w, edge_event, edge_target, edge_mask = edge_labels(P, k, n, stays)
-        push, push_w = grain_joint_edges(P, k)
-        live = P.alive[k]
-        s = new_sample(span)
-        s.feature_dicts = {'grain': grain_state(P, k, p, span_feature), 'joint': joint_state(P, k, p, G, R, span_feature)}
-        s.target_dicts = {'grain': (SCALING['grain'] * (P.area[n] - P.area[k]))[:, None], 'joint': target,
-                          'grain_event': (live & ~P.alive[n]).astype(int), 'edge_event': edge_event, 'edge': edge_target}
-        s.mask = {'grain': live.astype(int)[:, None], 'joint': mask.astype(int)[:, None], 'edge': edge_mask}
-        s.edge_index_dicts = {EDGE_TYPES[0]: push, EDGE_TYPES[1]: push[::-1].copy(), EDGE_TYPES[2]: connect}
-        s.edge_weight_dicts = {EDGE_TYPES[0]: push_w, EDGE_TYPES[1]: push_w, EDGE_TYPES[2]: connect_w}
-        s.vertex2joint = {int(j): tuple(P.row_of[int(g)] + 1 for g in traj.triple[k, j]) for j in np.flatnonzero(P.occupied[k])}
-        s.edges = connect.T.tolist()
-        s.gids = traj.gids.copy()
-        s.physical_params = {'G': float(G), 'R': float(R), 'seed': int(seed), 'height': int(k)}
+        s = layer_sample(prep, k, k_prev, span, names, values, span_feature)
+        s.physical_params = {**info, 'height': int(k)}
         samples.append(s)
     return samples
 
 
-def summary(samples, traj=None):
-    """One paragraph of counts and label statistics (pixels where the trajectory is given)."""
+def summary(samples, graph3d=None):
+    """Counts of the samples in one line; with the 3D graph, a second line of label statistics in voxels."""
     if not samples:
         return 'no samples'
-    jm = np.concatenate([s.mask['joint'][:, 0] for s in samples]).astype(bool)
-    present = np.concatenate([np.array([j in s.vertex2joint for j in range(len(s.mask['joint']))]) for s in samples])
-    T = np.concatenate([s.target_dicts['joint'] for s in samples])[jm]
-    ev = np.concatenate([s.target_dicts['edge_event'] for s in samples])
-    ge = np.concatenate([s.target_dicts['grain_event'] for s in samples])
-    lines = [f'{len(samples)} samples, span {samples[0].span} layers; junction rows present {present.sum()}, '
-             f'masked in {jm.sum()} ({100 * jm.sum() / max(present.sum(), 1):.1f}%); grain eliminations {int(ge.sum())}; '
-             f'edges {len(ev) // 2}: switching {int((ev == 1).sum()) // 2}, kept {int((ev == 0).sum()) // 2}, gone {int((ev < 0).sum()) // 2}']
-    if traj is not None:
-        px = SCALING['joint'] / traj.shape[1]
-        d = np.abs(T) / px
-        lines.append(f'|dx|,|dy| of masked-in junctions: RMS {np.sqrt((d ** 2).mean()):.2f} px, median {np.median(d):.1f}, '
-                     f'p99 {np.percentile(d, 99):.1f}, max {d.max():.1f}')
+    joint_mask = np.concatenate([s.mask['joint'][:, 0] for s in samples]).astype(bool)
+    n_present = sum(len(s.vertex2joint) for s in samples)                          # junctions present
+    edge_event = np.concatenate([s.target_dicts['edge_event'] for s in samples])
+    n_eliminated = int(np.concatenate([s.target_dicts['grain_event'] for s in samples]).sum())
+    n_edges = lambda chosen: int(chosen.sum()) // 2                                # every edge is listed in both directions
+    lines = [f'{len(samples)} samples, span {samples[0].span} layers; '
+             f'junctions present {n_present}, masked in {joint_mask.sum()} ({100 * joint_mask.sum() / max(n_present, 1):.1f}%); '
+             f'grain eliminations {n_eliminated}; '
+             f'edges {len(edge_event) // 2}: switching {n_edges(edge_event == 1)}, kept {n_edges(edge_event == 0)}, '
+             f'gone {n_edges(edge_event < 0)}']
+    if graph3d is not None:
+        voxel = SCALING['joint'] / np.array([graph3d.shape[1], graph3d.shape[0]])         # one voxel along x and y, as a target
+        moved = np.abs(np.concatenate([s.target_dicts['joint'] for s in samples])[joint_mask]) / voxel
+        lines.append(f'|dx|,|dy| of masked-in junctions: RMS {np.sqrt((moved ** 2).mean()):.2f} voxels, '
+                     f'median {np.median(moved):.1f}, p99 {np.percentile(moved, 99):.1f}, max {moved.max():.1f}')
     return '\n'.join(lines)
-

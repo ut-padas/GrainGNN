@@ -78,6 +78,8 @@ _FRONTIER_L3_BASE = {4: 0, 5: 8, 2: 16, 3: 24, 6: 32, 7: 40, 0: 48, 1: 56}
 
 
 def _bind_cpus_to_gpu(rank):
+    if os.environ.get("LMOD_SYSTEM_NAME", "").lower() != "frontier":
+        return
     base = _FRONTIER_L3_BASE.get(rank)
     if base is None or not hasattr(os, "sched_setaffinity"):
         return
@@ -103,7 +105,7 @@ def dist_train(rank, world_size, model, train_list, test_list, hp, args, train_l
     train_tensor = DynamicHeteroGraphTemporalSignal(train_list[rank*chunck_size:(rank+1)*chunck_size])
     test_tensor = DynamicHeteroGraphTemporalSignal(test_list)
 
-    train_loader = DataLoader(train_tensor, batch_size=hp.batch_size, shuffle=True)
+    train_loader = DataLoader(train_tensor, batch_size=hp.batch_size, shuffle=True, pin_memory=True)
     test_loader = DataLoader(test_tensor, batch_size=64, shuffle=False)    
     
     model = train(model, train_loader, test_loader, rank, hp, args, train_loss_list, test_loss_list,
@@ -155,7 +157,7 @@ def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, tes
         model.train()
         train_loss, count = torch.zeros((), device=rank), 0
         for data in train_loader:   
-            data.to(rank)
+            data.to(rank, non_blocking=True)
             count += 1
             
             pred = model(data.x_dict, data.edge_index_dict, data.edge_attr_dict)

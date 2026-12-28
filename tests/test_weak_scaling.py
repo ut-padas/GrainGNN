@@ -56,3 +56,32 @@ def test_dist_train_criterion_uses_explicit_args():
     mask = {"joint": ones(), "grain": ones(), "edge": ones()}
     args = types.SimpleNamespace(model_type="regressor", edge_len=True)
     assert float(dist_train.criterion(target, target, mask, None, args, None)) == 0.0
+
+
+def _dist_train():
+    import sys
+
+    pytest.importorskip("torch")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    return pytest.importorskip("dist_train")
+
+
+def test_cpu_binding_uses_the_frontier_l3_region_of_each_gcd(monkeypatch):
+    dist_train = _dist_train()
+    bound = {}
+    monkeypatch.setenv("LMOD_SYSTEM_NAME", "frontier")
+    monkeypatch.setattr(dist_train.os, "sched_getaffinity", lambda pid: set(range(128)))
+    monkeypatch.setattr(dist_train.os, "sched_setaffinity", lambda pid, cores: bound.update({pid: cores}))
+    dist_train._bind_cpus_to_gpu(0)
+    assert bound[0] == set(range(49, 56)) | set(range(113, 120))
+    dist_train._bind_cpus_to_gpu(4)
+    assert bound[0] == set(range(1, 8)) | set(range(65, 72))
+
+
+def test_cpu_binding_is_skipped_off_frontier(monkeypatch):
+    dist_train = _dist_train()
+    calls = []
+    monkeypatch.setenv("LMOD_SYSTEM_NAME", "lux")
+    monkeypatch.setattr(dist_train.os, "sched_setaffinity", lambda pid, cores: calls.append(cores), raising=False)
+    dist_train._bind_cpus_to_gpu(0)
+    assert calls == []

@@ -13,3 +13,8 @@ dist/
 # HPC installer environments and logs (scripts/hpc)
 GrainGNN-Installation-*/
 *-install.log
+# ExaCA build and install (exaca/README.md)
+external/ExaCA-build/
+external/ExaCA-install/
+# NVHPC compiler probe, written where the ExaCA build runs
+/a.out

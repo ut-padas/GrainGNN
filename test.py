@@ -384,8 +384,9 @@ if __name__=='__main__':
                             edge_feature[edge_type] = data.edge_attr_dict[edge_type][(index[1]>0).nonzero().view(-1)] 
                 
                 if args.temporal:
-                    data.x_dict['joint'][:,3] = 1 - traj.G_list[frame//span-1]/10
-                    data.x_dict['joint'][:,4] = traj.R_list[frame//span-1]/2
+                    jf = hp.features['joint']                       # V in extract samples, R in legacy graphs
+                    data.x_dict['joint'][:, jf.index('G')] = 1 - traj.G_list[frame//span-1]/10
+                    data.x_dict['joint'][:, jf.index('V' if 'V' in jf else 'R')] = traj.R_list[frame//span-1]/2
                 
                 
                 pred = Rmodel(data.x_dict, edge_index, edge_feature )

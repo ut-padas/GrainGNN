@@ -30,13 +30,6 @@
   "OutputFile": "test",
   "PrintBinary": false,
   "PrintExaConstitSize": 0,
-  "Intralayer": {
-   "Increment": 10000000,
-   "Fields": [
-    "CellType"
-   ],
-   "PrintIdleFrames": false
-  },
   "Interlayer": {
    "Fields": [
     "GrainID"

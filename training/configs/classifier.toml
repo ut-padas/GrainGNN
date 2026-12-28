@@ -1,0 +1,26 @@
+# GrainGNN classifier from a trained regressor, with the settings of the paper (parameters.py, classifier_transfered,
+# model_id 1).
+out = "trainings/classifier"
+
+[data]
+dir = "dataset"
+batch_size = 32
+
+[model]
+name = "graingnn_classifier"
+regressor = { weights = "trainings/regressor/model.pt", layer_size = 96 }
+
+[loss.edge_event]
+kind = "bce"
+pos_weight = 1.0
+
+[optim]
+lr = 2.5e-3
+
+[schedule]
+name = "step"
+every = "10ep"
+gamma = 0.5
+
+[train]
+duration = "20ep"

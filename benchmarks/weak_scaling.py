@@ -56,12 +56,12 @@ def moving_seeds_stack(size=120, grain_count=24, layers=16, speed=0.5):
 
 
 def make_samples():
-    from extract.grain_field import Field
+    from extract.graph3d import build_graph3d
     from extract.samples import build_samples
-    from extract.stack_tracking import track_stack
+    from extract.voxel_grid import VoxelGrid
 
-    trajectory = track_stack(Field(ids=moving_seeds_stack(), cell=1.0, dz=1.0))
-    return build_samples(trajectory, 2.0, 1.0, span=3)
+    graph3d = build_graph3d(VoxelGrid(ids=moving_seeds_stack(), voxel_size=1.0, dz=1.0))
+    return build_samples(graph3d, G=2.0, R=1.0, span=3)
 
 
 def steady_state_means(timings, warmup_epochs):

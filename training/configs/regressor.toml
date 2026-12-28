@@ -1,0 +1,21 @@
+# GrainGNN regressor with the settings of the paper (parameters.py, regressor, model_id 0).
+out = "trainings/regressor"
+
+[data]
+dir = "dataset"
+batch_size = 4
+
+[model]
+name = "graingnn_regressor"
+layer_size = 96
+
+[optim]
+lr = 5e-3
+
+[schedule]
+name = "step"
+every = "10ep"
+gamma = 0.5
+
+[train]
+duration = "50ep"
