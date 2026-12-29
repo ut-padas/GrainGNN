@@ -81,13 +81,20 @@ def test_cpu_binding_uses_the_frontier_l3_region_of_each_gcd(monkeypatch):
 def test_cpu_binding_uses_the_numa_node_of_each_lux_gpu(monkeypatch):
     dist_train = _dist_train()
     bound = {}
+
+    def set_affinity(tid, cores):
+        if tid == 103:
+            raise ProcessLookupError(tid)
+        bound[tid] = cores
+
     monkeypatch.setenv("LMOD_SYSTEM_NAME", "lux")
     monkeypatch.setattr(dist_train.os, "sched_getaffinity", lambda pid: set(range(128)))
-    monkeypatch.setattr(dist_train.os, "sched_setaffinity", lambda pid, cores: bound.update({pid: cores}))
+    monkeypatch.setattr(dist_train.os, "sched_setaffinity", set_affinity)
+    monkeypatch.setattr(dist_train, "_thread_ids", lambda: [101, 102, 103])
     dist_train._bind_cpus_to_gpu(0)
-    assert bound[0] == set(range(16, 32))
+    assert bound == {101: set(range(16, 32)), 102: set(range(16, 32))}
     dist_train._bind_cpus_to_gpu(3)
-    assert bound[0] == set(range(0, 16))
+    assert bound == {101: set(range(0, 16)), 102: set(range(0, 16))}
 
 
 def test_cpu_binding_is_skipped_off_frontier(monkeypatch):

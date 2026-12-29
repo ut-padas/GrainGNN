@@ -92,15 +92,27 @@ def _lux_cores(rank):
 
 
 _CPU_MAPS = {"frontier": _frontier_cores, "lux": _lux_cores}
+# On Lux, threads created before binding (e.g. at torch import) otherwise stay on all cores and make epoch times bimodal.
+_BIND_ALL_THREADS = {"lux"}
+
+
+def _thread_ids():
+    return [int(tid) for tid in os.listdir("/proc/self/task")]
 
 
 def _bind_cpus_to_gpu(rank):
-    cores_for = _CPU_MAPS.get(os.environ.get("LMOD_SYSTEM_NAME", "").lower())
+    system = os.environ.get("LMOD_SYSTEM_NAME", "").lower()
+    cores_for = _CPU_MAPS.get(system)
     if cores_for is None or not hasattr(os, "sched_setaffinity"):
         return
     cores = cores_for(rank) & os.sched_getaffinity(0)
-    if cores:
-        os.sched_setaffinity(0, cores)
+    if not cores:
+        return
+    for tid in (_thread_ids() if system in _BIND_ALL_THREADS else [0]):
+        try:
+            os.sched_setaffinity(tid, cores)
+        except ProcessLookupError:
+            pass
 
 
 def dist_train(rank, world_size, model, train_list, test_list, hp, args, train_loss_list, test_loss_list,
