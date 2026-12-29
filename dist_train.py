@@ -100,12 +100,43 @@ def _thread_ids():
     return [int(tid) for tid in os.listdir("/proc/self/task")]
 
 
+def _physical_gpu(rank):
+    """Physical index of visible device `rank`, or None when the GPU visibility settings cannot be mapped.
+
+    ROCR_VISIBLE_DEVICES lists physical GPUs; HIP_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES then select among those.
+    """
+    hip = {value for value in (os.environ.get("HIP_VISIBLE_DEVICES"), os.environ.get("CUDA_VISIBLE_DEVICES"))
+           if value is not None}
+    if len(hip) > 1:
+        return None
+    physical = None
+    for value in [os.environ.get("ROCR_VISIBLE_DEVICES"), *hip]:
+        if value is None:
+            continue
+        try:
+            selected = [int(item) for item in value.split(",")]
+        except ValueError:
+            return None  # UUIDs, or an empty list
+        if physical is None:
+            physical = selected
+        elif all(0 <= index < len(physical) for index in selected):
+            physical = [physical[index] for index in selected]
+        else:
+            return None
+    if physical is None:
+        return rank
+    return physical[rank] if 0 <= rank < len(physical) else None
+
+
 def _bind_cpus_to_gpu(rank):
     system = os.environ.get("LMOD_SYSTEM_NAME", "").lower()
     cores_for = _CPU_MAPS.get(system)
     if cores_for is None or not hasattr(os, "sched_setaffinity"):
         return
-    cores = cores_for(rank) & os.sched_getaffinity(0)
+    gpu = _physical_gpu(rank)
+    if gpu is None:
+        return
+    cores = cores_for(gpu) & os.sched_getaffinity(0)
     if not cores:
         return
     for tid in (_thread_ids() if system in _BIND_ALL_THREADS else [0]):
