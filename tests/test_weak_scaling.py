@@ -56,3 +56,44 @@ def test_dist_train_criterion_uses_explicit_args():
     mask = {"joint": ones(), "grain": ones(), "edge": ones()}
     args = types.SimpleNamespace(model_type="regressor", edge_len=True)
     assert float(dist_train.criterion(target, target, mask, None, args, None)) == 0.0
+
+
+def test_dataset_samples_are_distinct_seeded_and_not_sorted(tmp_path):
+    import pickle
+
+    path = tmp_path / "dataset.pkl"
+    path.write_bytes(pickle.dumps(list(range(100))))
+    first = weak_scaling.dataset_samples(path, 10, seed=35)
+    assert first == weak_scaling.dataset_samples(path, 10, seed=35)
+    assert len(set(first)) == 10
+    assert first != sorted(first)
+    assert first != weak_scaling.dataset_samples(path, 10, seed=36)
+
+
+def test_dataset_prefixes_are_random_subsets_of_the_whole_file(tmp_path):
+    import pickle
+
+    path = tmp_path / "dataset.pkl"
+    path.write_bytes(pickle.dumps(list(range(1000))))
+    pool = weak_scaling.dataset_samples(path, 100, seed=35)
+    # A sorted pool would put every sample of a small GPU count in the first block of the file.
+    assert max(pool[:10]) > 500 and min(pool[:10]) < 500
+    assert pool[-weak_scaling.VALIDATION_SAMPLES:] != sorted(pool)[-weak_scaling.VALIDATION_SAMPLES:]
+
+
+def test_dataset_samples_reject_a_dataset_that_is_too_small(tmp_path):
+    import pickle
+
+    path = tmp_path / "dataset.pkl"
+    path.write_bytes(pickle.dumps(list(range(5))))
+    with pytest.raises(ValueError, match="has 5 samples; the run needs 6"):
+        weak_scaling.dataset_samples(path, 6, seed=35)
+
+
+def test_dataset_pool_gives_each_world_size_its_share_and_fixed_validation():
+    pool = list(range(8 * 4 + weak_scaling.VALIDATION_SAMPLES))
+    config = {"samples_per_rank": 4}
+    train, valid, edge_len = weak_scaling.training_samples(2, config, pool)
+    assert train == list(range(8)) and valid == [32, 33] and edge_len is False
+    train, valid, _ = weak_scaling.training_samples(8, config, pool)
+    assert train == list(range(32)) and valid == [32, 33]
