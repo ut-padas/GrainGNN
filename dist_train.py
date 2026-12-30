@@ -73,8 +73,82 @@ def criterion(data, pred, mask, edge_dict, args, hp):
         
             return classifier(z, y.float()) #+ 100*regress_part
 
+# Frontier: each GCD's closest L3 region is 8 cores; the first core of each region is reserved for the OS.
+_FRONTIER_L3_BASE = {4: 0, 5: 8, 2: 16, 3: 24, 6: 32, 7: 40, 0: 48, 1: 56}
+# Lux: each MI355X is attached to one 16-core NUMA node (cores 16*node to 16*node+15, no SMT, none reserved).
+_LUX_NUMA_NODE = {0: 1, 1: 2, 2: 3, 3: 0, 4: 5, 5: 6, 6: 7, 7: 4}
+
+
+def _frontier_cores(rank):
+    base = _FRONTIER_L3_BASE.get(rank)
+    if base is None:
+        return set()
+    return {core + offset for core in range(base + 1, base + 8) for offset in (0, 64)}
+
+
+def _lux_cores(rank):
+    node = _LUX_NUMA_NODE.get(rank)
+    return set() if node is None else set(range(16 * node, 16 * node + 16))
+
+
+_CPU_MAPS = {"frontier": _frontier_cores, "lux": _lux_cores}
+# On Lux, threads created before binding (e.g. at torch import) otherwise stay on all cores and make epoch times bimodal.
+_BIND_ALL_THREADS = {"lux"}
+
+
+def _thread_ids():
+    return [int(tid) for tid in os.listdir("/proc/self/task")]
+
+
+def _physical_gpu(rank):
+    """Physical index of visible device `rank`, or None when the GPU visibility settings cannot be mapped.
+
+    ROCR_VISIBLE_DEVICES lists physical GPUs; HIP_VISIBLE_DEVICES / CUDA_VISIBLE_DEVICES then select among those.
+    """
+    hip = {value for value in (os.environ.get("HIP_VISIBLE_DEVICES"), os.environ.get("CUDA_VISIBLE_DEVICES"))
+           if value is not None}
+    if len(hip) > 1:
+        return None
+    physical = None
+    for value in [os.environ.get("ROCR_VISIBLE_DEVICES"), *hip]:
+        if value is None:
+            continue
+        try:
+            selected = [int(item) for item in value.split(",")]
+        except ValueError:
+            return None  # UUIDs, or an empty list
+        if physical is None:
+            physical = selected
+        elif all(0 <= index < len(physical) for index in selected):
+            physical = [physical[index] for index in selected]
+        else:
+            return None
+    if physical is None:
+        return rank
+    return physical[rank] if 0 <= rank < len(physical) else None
+
+
+def _bind_cpus_to_gpu(rank):
+    system = os.environ.get("LMOD_SYSTEM_NAME", "").lower()
+    cores_for = _CPU_MAPS.get(system)
+    if cores_for is None or not hasattr(os, "sched_setaffinity"):
+        return
+    gpu = _physical_gpu(rank)
+    if gpu is None:
+        return
+    cores = cores_for(gpu) & os.sched_getaffinity(0)
+    if not cores:
+        return
+    for tid in (_thread_ids() if system in _BIND_ALL_THREADS else [0]):
+        try:
+            os.sched_setaffinity(tid, cores)
+        except ProcessLookupError:
+            pass
+
+
 def dist_train(rank, world_size, model, train_list, test_list, hp, args, train_loss_list, test_loss_list,
                epoch_timings=None):
+    _bind_cpus_to_gpu(rank)
     os.environ['MASTER_ADDR'] = 'localhost'
     os.environ['MASTER_PORT'] = '12345'
     dist.init_process_group('nccl', rank=rank, world_size=world_size)
@@ -138,7 +212,7 @@ def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, tes
         _sync_for_timing(epoch_timings, rank)
         epoch_start = time.perf_counter()
         model.train()
-        train_loss, count = 0, 0
+        train_loss, count = torch.zeros((), device=rank), 0
         for data in train_loader:   
             data.to(rank, non_blocking=True)
             count += 1
@@ -151,9 +225,9 @@ def train(model, train_loader, test_loader, rank, hp, args, train_loss_list, tes
             loss.backward()
             optimizer.step()
             
-            train_loss += float(loss)
+            train_loss += loss.detach()
 
-        train_loss/=count
+        train_loss = float(train_loss)/count
         
         dist.barrier()
         _sync_for_timing(epoch_timings, rank)

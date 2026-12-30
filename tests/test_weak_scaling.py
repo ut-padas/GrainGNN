@@ -97,3 +97,98 @@ def test_dataset_pool_gives_each_world_size_its_share_and_fixed_validation():
     assert train == list(range(8)) and valid == [32, 33] and edge_len is False
     train, valid, _ = weak_scaling.training_samples(8, config, pool)
     assert train == list(range(32)) and valid == [32, 33]
+
+
+def _dist_train():
+    import sys
+
+    pytest.importorskip("torch")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    return pytest.importorskip("dist_train")
+
+
+def _clear_gpu_visibility(monkeypatch):
+    for name in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_cpu_binding_uses_the_frontier_l3_region_of_each_gcd(monkeypatch):
+    dist_train = _dist_train()
+    bound = {}
+    monkeypatch.setenv("LMOD_SYSTEM_NAME", "frontier")
+    _clear_gpu_visibility(monkeypatch)
+    monkeypatch.setattr(dist_train.os, "sched_getaffinity", lambda pid: set(range(128)), raising=False)
+    monkeypatch.setattr(dist_train.os, "sched_setaffinity", lambda pid, cores: bound.update({pid: cores}),
+                        raising=False)
+    dist_train._bind_cpus_to_gpu(0)
+    assert bound[0] == set(range(49, 56)) | set(range(113, 120))
+    dist_train._bind_cpus_to_gpu(4)
+    assert bound[0] == set(range(1, 8)) | set(range(65, 72))
+
+
+def test_cpu_binding_uses_the_numa_node_of_each_lux_gpu(monkeypatch):
+    dist_train = _dist_train()
+    bound = {}
+
+    def set_affinity(tid, cores):
+        if tid == 103:
+            raise ProcessLookupError(tid)
+        bound[tid] = cores
+
+    monkeypatch.setenv("LMOD_SYSTEM_NAME", "lux")
+    _clear_gpu_visibility(monkeypatch)
+    monkeypatch.setattr(dist_train.os, "sched_getaffinity", lambda pid: set(range(128)), raising=False)
+    monkeypatch.setattr(dist_train.os, "sched_setaffinity", set_affinity, raising=False)
+    monkeypatch.setattr(dist_train, "_thread_ids", lambda: [101, 102, 103])
+    dist_train._bind_cpus_to_gpu(0)
+    assert bound == {101: set(range(16, 32)), 102: set(range(16, 32))}
+    dist_train._bind_cpus_to_gpu(3)
+    assert bound == {101: set(range(0, 16)), 102: set(range(0, 16))}
+
+
+def test_cpu_binding_is_skipped_off_frontier(monkeypatch):
+    dist_train = _dist_train()
+    calls = []
+    monkeypatch.setenv("LMOD_SYSTEM_NAME", "perlmutter")
+    monkeypatch.setattr(dist_train.os, "sched_setaffinity", lambda pid, cores: calls.append(cores), raising=False)
+    dist_train._bind_cpus_to_gpu(0)
+    assert calls == []
+
+
+@pytest.mark.parametrize("settings, rank, expected", [
+    ({}, 3, 3),
+    ({"ROCR_VISIBLE_DEVICES": "0,1,2,3,4,5,6,7"}, 5, 5),
+    ({"ROCR_VISIBLE_DEVICES": "4"}, 0, 4),
+    ({"ROCR_VISIBLE_DEVICES": "4,5,6"}, 2, 6),
+    ({"HIP_VISIBLE_DEVICES": "2,0"}, 0, 2),
+    ({"ROCR_VISIBLE_DEVICES": "4,5,6", "HIP_VISIBLE_DEVICES": "2"}, 0, 6),
+    ({"HIP_VISIBLE_DEVICES": "3", "CUDA_VISIBLE_DEVICES": "3"}, 0, 3),
+    ({"ROCR_VISIBLE_DEVICES": "4"}, 1, None),
+    ({"ROCR_VISIBLE_DEVICES": "GPU-1234abcd"}, 0, None),
+    ({"HIP_VISIBLE_DEVICES": ""}, 0, None),
+    ({"HIP_VISIBLE_DEVICES": "3", "CUDA_VISIBLE_DEVICES": "4"}, 0, None),
+    ({"ROCR_VISIBLE_DEVICES": "4,5", "HIP_VISIBLE_DEVICES": "2"}, 0, None),
+])
+def test_physical_gpu_follows_the_gpu_visibility_settings(monkeypatch, settings, rank, expected):
+    dist_train = _dist_train()
+    _clear_gpu_visibility(monkeypatch)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    assert dist_train._physical_gpu(rank) == expected
+
+
+def test_cpu_binding_uses_the_physical_gpu_when_devices_are_restricted(monkeypatch):
+    dist_train = _dist_train()
+    bound = {}
+    monkeypatch.setenv("LMOD_SYSTEM_NAME", "frontier")
+    _clear_gpu_visibility(monkeypatch)
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "4")
+    monkeypatch.setattr(dist_train.os, "sched_getaffinity", lambda pid: set(range(128)), raising=False)
+    monkeypatch.setattr(dist_train.os, "sched_setaffinity", lambda pid, cores: bound.update({pid: cores}),
+                        raising=False)
+    dist_train._bind_cpus_to_gpu(0)
+    assert bound[0] == set(range(1, 8)) | set(range(65, 72))  # GCD 4's region, not GCD 0's
+    bound.clear()
+    monkeypatch.setenv("ROCR_VISIBLE_DEVICES", "GPU-1234abcd")
+    dist_train._bind_cpus_to_gpu(0)
+    assert bound == {}
